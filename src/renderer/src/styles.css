@@ -936,6 +936,45 @@ textarea { font-family: var(--font-mono); resize: vertical; }
 :root[data-theme='light'] .terminal-actions,
 :root[data-theme='light'] .auth-handoff { box-shadow: 0 12px 36px rgba(35, 50, 75, 0.18); }
 
+/* connection state banner (reconnecting / session ended / failed) */
+.term-overlay {
+  position: absolute;
+  z-index: 10;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 36px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 15px;
+  border: 1px solid color-mix(in srgb, var(--warn, #d9a036) 45%, var(--border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg-2) 93%, transparent);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(22px) saturate(1.25);
+}
+.term-overlay.failed { border-color: color-mix(in srgb, var(--danger, #e5534b) 55%, var(--border)); }
+.term-overlay.ended { border-color: var(--border); }
+.term-overlay-text {
+  color: var(--text-0);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.term-overlay .btn { white-space: nowrap; }
+.term-overlay-spinner {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-top-color: var(--accent);
+  animation: term-overlay-spin 0.9s linear infinite;
+}
+@keyframes term-overlay-spin { to { transform: rotate(360deg); } }
+
 .checkbox-row { display: flex; align-items: center; gap: 8px; }
 .checkbox-row input { width: auto; }
 

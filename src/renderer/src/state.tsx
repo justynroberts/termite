@@ -150,6 +150,9 @@ interface AppState {
   /** write into the focused terminal (used by snippets & AI) */
   sendToActiveTerminal(text: string): void
   activeTab: Tab | null
+  /** pending first-contact host key decision (connection is waiting) */
+  hostKeyPrompt: { host: string; fingerprint: string } | null
+  answerHostKey(trust: boolean): void
 }
 
 const Ctx = createContext<AppState | null>(null)
@@ -183,6 +186,8 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
   const [runs, setRuns] = useState<Record<string, RunState>>({})
   const [aiSeed, setAiSeed] = useState<AiSeed | null>(null)
   const [aiSubject, setAiSubject] = useState<AiSubject | null>(null)
+  const runsRef = useRef<Record<string, RunState>>({})
+  runsRef.current = runs
   const [activeForwards, setActiveForwards] = useState<string[]>([])
   const [settings, setSettings] = useState<AppSettings>({ ...DEFAULT_SETTINGS })
   const [tabs, setTabs] = useState<Tab[]>([])
@@ -192,6 +197,7 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
   const [transfers, setTransfers] = useState<TransferProgress[]>([])
   const [toasts, setToasts] = useState<Toast[]>([])
   const [broadcastTabs, setBroadcastTabs] = useState<Set<string>>(new Set())
+  const [hostKeyPrompt, setHostKeyPrompt] = useState<{ host: string; fingerprint: string } | null>(null)
   const broadcastTabsRef = useRef<Set<string>>(new Set())
   broadcastTabsRef.current = broadcastTabs
   const tabsRef = useRef<Tab[]>([])
@@ -265,15 +271,36 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     localStorage.setItem(WORKSPACE_KEY, JSON.stringify(saved))
   }, [tabs])
 
-  // runbook execution events → run state + tab status
+  // runbook execution events → run state + tab status.
+  // Events can arrive before the run() invoke resolves and registers the run —
+  // buffer those and replay them once the run exists instead of dropping them.
+  const pendingRunEventsRef = useRef<Map<string, RunbookEvent[]>>(new Map())
+  const applyRunEventRef = useRef<(ev: RunbookEvent) => void>(() => undefined)
   useEffect(() => {
-    return window.termite.runbooks.onEvent((ev: RunbookEvent) => {
+    const apply = (ev: RunbookEvent): void => {
       setRuns((prev) => {
         const run = prev[ev.runId]
-        if (!run) return prev
-        const next: RunState = { ...run, steps: run.steps.map((s) => ({ ...s, hosts: s.hosts.map((h) => ({ ...h })) })) }
-        const step = next.steps.find((s) => s.stepId === ev.stepId)
-        const host = step?.hosts.find((h) => h.hostId === ev.hostId)
+        if (!run) {
+          const buffer = pendingRunEventsRef.current.get(ev.runId) ?? []
+          buffer.push(ev)
+          pendingRunEventsRef.current.set(ev.runId, buffer)
+          return prev
+        }
+        // structural sharing: clone only the step/host the event touches —
+        // deep-cloning every host's accumulated output per chunk froze the UI
+        const next: RunState = { ...run, steps: [...run.steps] }
+        const stepIdx = next.steps.findIndex((s) => s.stepId === ev.stepId)
+        let step = stepIdx >= 0 ? next.steps[stepIdx] : undefined
+        if (step) {
+          step = { ...step, hosts: [...step.hosts] }
+          next.steps[stepIdx] = step
+        }
+        const hostIdx = step ? step.hosts.findIndex((h) => h.hostId === ev.hostId) : -1
+        let host = step && hostIdx >= 0 ? step.hosts[hostIdx] : undefined
+        if (step && host) {
+          host = { ...host }
+          step.hosts[hostIdx] = host
+        }
         switch (ev.kind) {
           case 'step-start':
             if (step) {
@@ -329,7 +356,9 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
         }
         return { ...prev, [ev.runId]: next }
       })
-    })
+    }
+    applyRunEventRef.current = apply
+    return window.termite.runbooks.onEvent(apply)
   }, [])
 
   // session status updates → panes
@@ -354,7 +383,9 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
       )
       // shell exited (user typed `exit`): collapse the pane if the tab is split,
       // so dead panes never linger. A lone pane keeps its scrollback visible.
-      if (info.status === 'disconnected') {
+      // Only CLEAN exits collapse — a dropped link leaves the pane in place so
+      // TerminalPane can auto-reconnect into it.
+      if (info.status === 'disconnected' && info.clean) {
         const tab = tabsRef.current.find(
           (x) => x.kind === 'terminal' && x.columns?.flat().some((p) => p.sessionId === info.sessionId)
         )
@@ -363,7 +394,14 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
           closePaneRef.current(tab.id, pane.paneId)
         }
       }
-      if (info.status === 'error' && info.error) toast(`${info.hostLabel}: ${info.error}`, 'error')
+      // toast only errors on sessions a pane owns — reconnect attempts report
+      // into their terminal instead of stacking toasts
+      if (info.status === 'error' && info.error) {
+        const owned = tabsRef.current.some(
+          (x) => x.kind === 'terminal' && x.columns?.flat().some((p) => p.sessionId === info.sessionId)
+        )
+        if (owned) toast(`${info.hostLabel}: ${info.error}`, 'error')
+      }
     })
   }, [toast])
 
@@ -378,6 +416,25 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     })
   }, [toast])
 
+  // first-contact host key verification: the connection waits on this answer
+  useEffect(() => {
+    return window.termite.ssh.onHostKeyNew((info) => setHostKeyPrompt(info))
+  }, [])
+  useEffect(() => {
+    return window.termite.ssh.onHostKeyTimeout((info) => {
+      setHostKeyPrompt((p) => (p?.host === info.host ? null : p))
+      toast(`Connection to ${info.host} refused — host key was not confirmed in time`, 'warn')
+    })
+  }, [toast])
+  const answerHostKey = useCallback(
+    (trust: boolean) => {
+      if (!hostKeyPrompt) return
+      void window.termite.ssh.answerHostKey(hostKeyPrompt.host, trust, hostKeyPrompt.fingerprint)
+      setHostKeyPrompt(null)
+    },
+    [hostKeyPrompt]
+  )
+
   // transfer progress
   useEffect(() => {
     return window.termite.sftp.onProgress((p) => {
@@ -386,17 +443,29 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
         return idx >= 0 ? [...prev.slice(0, idx), p, ...prev.slice(idx + 1)] : [...prev, p]
       })
       if (p.done) {
+        if (p.error) toast(`Transfer of ${p.filename} failed: ${p.error}`, 'error')
         setTimeout(
           () => setTransfers((prev) => prev.filter((x) => x.transferId !== p.transferId)),
-          2500
+          p.error ? 5000 : 2500
         )
       }
     })
-  }, [])
+  }, [toast])
 
   useEffect(() => {
     return window.termite.forwards.onClosed(() => refreshForwards())
   }, [refreshForwards])
+
+  // tunnel resilience: tell the user when a forward drops, heals, or gives up
+  useEffect(() => {
+    return window.termite.forwards.onState((ev) => {
+      const label = forwards.find((f) => f.id === ev.id)?.label ?? 'Tunnel'
+      if (ev.state === 'reconnecting' && ev.attempt === 1) toast(`${label}: connection lost — reconnecting…`, 'warn')
+      else if (ev.state === 'restored') toast(`${label}: tunnel restored`)
+      else if (ev.state === 'closed') toast(`${label}: tunnel closed after repeated failures`, 'error')
+      if (ev.state !== 'reconnecting') refreshForwards()
+    })
+  }, [forwards, toast, refreshForwards])
 
   const saveSettings = useCallback(async (s: AppSettings) => {
     await window.termite.settings.save(s)
@@ -470,7 +539,13 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
   }, [])
 
   const runRunbook = useCallback(async (rb: Runbook) => {
-    const runId = await window.termite.runbooks.run(rb.id)
+    let runId: string
+    try {
+      runId = await window.termite.runbooks.run(rb.id)
+    } catch (err) {
+      toast(`Could not start ${rb.name}: ${err instanceof Error ? err.message : err}`, 'error')
+      return
+    }
     const runState: RunState = {
       runId,
       runbookName: rb.name,
@@ -484,13 +559,17 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
       }))
     }
     setRuns((prev) => ({ ...prev, [runId]: runState }))
+    // replay any events that raced ahead of the run() invoke's response
+    const buffered = pendingRunEventsRef.current.get(runId)
+    pendingRunEventsRef.current.delete(runId)
+    if (buffered) for (const ev of buffered) applyRunEventRef.current(ev)
     const id = `tab-${++tabSeq}`
     setTabs((t) => [
       ...t,
       { id, kind: 'runbook', hostId: '', title: `▶ ${rb.name}`, status: 'connecting', runId }
     ])
     setActiveTabId(id)
-  }, [])
+  }, [toast])
 
   const cancelRun = useCallback((runId: string) => {
     window.termite.runbooks.cancel(runId)
@@ -510,6 +589,18 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
       }
     }
     if (tab?.sftpId) window.termite.sftp.close(tab.sftpId)
+    if (tab?.runId) {
+      // a still-running run keeps executing on the servers — cancel it, and
+      // free its buffered output either way (it was held for the app lifetime)
+      const runId = tab.runId
+      if (runsRef.current[runId]?.status === 'running') window.termite.runbooks.cancel(runId)
+      setRuns((prev) => {
+        if (!(runId in prev)) return prev
+        const next = { ...prev }
+        delete next[runId]
+        return next
+      })
+    }
     setActivePaneId((m) => {
       const next = { ...m }
       delete next[id]
@@ -657,7 +748,9 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     updatePane, splitPane, closePane, activePaneId, setActivePane,
     activeSessionId,
     sendToActiveTerminal,
-    activeTab
+    activeTab,
+    hostKeyPrompt,
+    answerHostKey
   }
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

@@ -156,14 +156,15 @@ function HostEditor({
   const set = <K extends keyof Host>(k: K, v: Host[K]): void => setForm((f) => ({ ...f, [k]: v }))
   const isNew = !allHosts.some((h) => h.id === host.id)
 
-  // Esc closes; clicking the backdrop no longer discards edits
+  // Esc closes, but never silently throws away edits
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (JSON.stringify(form) === JSON.stringify(host) || confirm('Discard unsaved changes to this host?')) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, form, host])
 
   const save = async (): Promise<void> => {
     if (!form.hostname) return

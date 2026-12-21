@@ -30,8 +30,13 @@ export function registerIpc(
   ssh.on('session:data', (sessionId: string, data: Buffer) => send(`ssh:data:${sessionId}`, data.toString('utf8')))
   ssh.on('session:status', (info) => send('ssh:status', info))
   ssh.on('hostkey:new', (info) => send('ssh:hostkey-new', info))
+  ssh.on('hostkey:timeout', (info) => send('ssh:hostkey-timeout', info))
   ssh.on('hostkey:mismatch', (info) => send('ssh:hostkey-mismatch', info))
   ssh.on('forward:closed', (id) => send('forward:closed', id))
+  ssh.on('forward:state', (ev) => send('forward:state', ev))
+  ssh.on('client:error', () => {
+    /* connection-level errors are surfaced per session/forward; listener exists so they are never fatal */
+  })
 
   // ---- hosts ----
   ipcMain.handle('hosts:list', () => store.listHosts())
@@ -118,8 +123,14 @@ export function registerIpc(
   ipcMain.handle('activity:sessions', (_e, query?: string) => activity.list(query))
   ipcMain.handle('activity:session', (_e, id: string) => activity.read(id))
   ipcMain.handle('activity:audit', (_e, query?: string) => activity.listAudit(query))
+  // only renderer-originated actions may be recorded; anything else could forge audit entries
+  const RENDERER_AUDIT_ACTIONS = new Set([
+    'ai.command.run', 'ai.script.run', 'ai.command.insert', 'ai.script.insert', 'ai.run.cancelled', 'snippet.run'
+  ])
   ipcMain.handle('activity:record', (_e, event: { action: string; target?: string; detail?: string; outcome: 'ok' | 'error' | 'info' }) => {
-    activity.audit(event.action, event.target, event.detail, event.outcome)
+    if (typeof event?.action !== 'string' || !RENDERER_AUDIT_ACTIONS.has(event.action)) return
+    const outcome = event.outcome === 'ok' || event.outcome === 'error' ? event.outcome : 'info'
+    activity.audit(event.action, event.target, event.detail, outcome)
   })
 
   // ---- ssh shell ----
@@ -134,6 +145,11 @@ export function registerIpc(
     store.saveKnownHost({ host, fingerprint, addedAt: Date.now() })
     activity.audit('hostkey.trust', host, fingerprint, 'ok')
   })
+  // first-contact decision: trust (pins + proceeds) or refuse (connection fails)
+  ipcMain.handle('ssh:hostkey-answer', (_e, host: string, trust: boolean, fingerprint: string) => {
+    ssh.answerHostKey(host, trust, fingerprint)
+    activity.audit(trust ? 'hostkey.trust' : 'hostkey.reject', host, fingerprint, trust ? 'ok' : 'info')
+  })
   ipcMain.handle('ssh:list-known-hosts', () => store.listKnownHosts())
   ipcMain.handle('ssh:remove-known-host', (_e, host: string) => {
     store.removeKnownHost(host)
@@ -144,30 +160,30 @@ export function registerIpc(
   ipcMain.handle('sftp:open', (_e, hostId: string) => ssh.openSftp(hostId))
   ipcMain.handle('sftp:close', (_e, sftpId: string) => ssh.closeSftp(sftpId))
   ipcMain.handle('sftp:home', async (_e, sftpId: string) => {
-    const { sftp } = ssh.getSftp(sftpId)
+    const { sftp } = await ssh.ensureSftp(sftpId)
     return sftpRealpath(sftp, '.')
   })
   ipcMain.handle('sftp:list', async (_e, sftpId: string, path: string) => {
-    const { sftp } = ssh.getSftp(sftpId)
+    const { sftp } = await ssh.ensureSftp(sftpId)
     return sftpList(sftp, path)
   })
   ipcMain.handle('sftp:mkdir', async (_e, sftpId: string, path: string) => {
-    const session = ssh.getSftp(sftpId)
+    const session = await ssh.ensureSftp(sftpId)
     await sftpMkdir(session.sftp, path)
     activity.audit('sftp.mkdir', store.getHostRaw(session.hostId)?.label, path, 'ok')
   })
   ipcMain.handle('sftp:rename', async (_e, sftpId: string, from: string, to: string) => {
-    const session = ssh.getSftp(sftpId)
+    const session = await ssh.ensureSftp(sftpId)
     await sftpRename(session.sftp, from, to)
     activity.audit('sftp.rename', store.getHostRaw(session.hostId)?.label, `${from} → ${to}`, 'ok')
   })
   ipcMain.handle('sftp:chmod', async (_e, sftpId: string, path: string, mode: number) => {
-    const session = ssh.getSftp(sftpId)
+    const session = await ssh.ensureSftp(sftpId)
     await sftpChmod(session.sftp, path, mode)
     activity.audit('sftp.chmod', store.getHostRaw(session.hostId)?.label, `${mode.toString(8)} ${path}`, 'ok')
   })
   ipcMain.handle('sftp:delete', async (_e, sftpId: string, path: string, isDirectory: boolean) => {
-    const session = ssh.getSftp(sftpId)
+    const session = await ssh.ensureSftp(sftpId)
     await sftpDelete(session.sftp, path, isDirectory)
     activity.audit('sftp.delete', store.getHostRaw(session.hostId)?.label, path, 'ok')
   })
@@ -184,7 +200,7 @@ export function registerIpc(
   }
 
   ipcMain.handle('sftp:download', async (_e, sftpId: string, remotePath: string, localPath: string, isDirectory: boolean) => {
-    const session = ssh.getSftp(sftpId)
+    const session = await ssh.ensureSftp(sftpId)
     const onProgress = (p: unknown): void => send('transfer:progress', p)
     await tracked(() =>
       isDirectory
@@ -194,7 +210,7 @@ export function registerIpc(
     activity.audit('sftp.download', store.getHostRaw(session.hostId)?.label, `${remotePath} → ${localPath}`, 'ok')
   })
   ipcMain.handle('sftp:upload', async (_e, sftpId: string, localPath: string, remotePath: string, isDirectory: boolean) => {
-    const session = ssh.getSftp(sftpId)
+    const session = await ssh.ensureSftp(sftpId)
     const onProgress = (p: unknown): void => send('transfer:progress', p)
     await tracked(() =>
       isDirectory

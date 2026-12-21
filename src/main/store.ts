@@ -1,5 +1,5 @@
 import { app, safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { AppSettings, Host, KnownHost, PortForward, Runbook, SSHKey, Snippet } from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/types'
@@ -33,7 +33,9 @@ function encrypt(plain: string): string {
   if (safeStorage.isEncryptionAvailable()) {
     return ENC_PREFIX + safeStorage.encryptString(plain).toString('base64')
   }
-  return plain
+  // Never silently write a secret to disk in plaintext. Surface it instead —
+  // the UI shows this message and the secret is simply not saved.
+  throw new Error('OS keychain unavailable — cannot store this secret securely')
 }
 
 function decrypt(value: string | undefined): string | undefined {
@@ -138,13 +140,23 @@ export class Store {
         return { ...EMPTY, ...parsed, settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) } }
       }
     } catch (err) {
+      // The store holds every host, key and pin. Never overwrite a corrupt
+      // file with an empty one — move it aside so the data stays recoverable.
       console.error('store load failed', err)
+      try {
+        renameSync(this.file, `${this.file}.corrupt-${Date.now()}`)
+      } catch {
+        /* keep going with an empty store either way */
+      }
     }
     return structuredClone(EMPTY)
   }
 
   private persist(): void {
-    writeFileSync(this.file, JSON.stringify(this.data, null, 2), 'utf8')
+    // atomic: a crash mid-write must never leave a truncated store behind
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8')
+    renameSync(tmp, this.file)
   }
 
   // ---- hosts ----
@@ -294,8 +306,10 @@ export class Store {
   getSettings(): AppSettings {
     const s = { ...this.data.settings }
     const legacyModels: Record<string, string> = {
-      'claude-sonnet-5': 'claude-sonnet-4-5-20250929',
-      'claude-opus-4-8': 'claude-opus-4-1-20250805'
+      'claude-sonnet-5': 'claude-sonnet-5-6',
+      'claude-sonnet-4-5-20250929': 'claude-sonnet-5-6',
+      'claude-opus-4-8': 'claude-opus-5-6',
+      'claude-opus-4-1-20250805': 'claude-opus-5-6'
     }
     if (legacyModels[s.aiModel]) {
       s.aiModel = legacyModels[s.aiModel]

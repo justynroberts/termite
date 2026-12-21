@@ -91,6 +91,12 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
   const handledAuthUrls = useRef<Set<string>>(new Set())
   const [selectionLength, setSelectionLength] = useState(0)
   const [authUrl, setAuthUrl] = useState('')
+  const [overlay, setOverlay] = useState<
+    null | { kind: 'reconnecting' | 'failed' | 'ended'; detail?: string }
+  >(null)
+  const overlayRef = useRef<typeof overlay>(null)
+  overlayRef.current = overlay
+  const reconnectNowRef = useRef<() => void>(() => undefined)
   const { settings, hosts, updatePane, setActivePane, closePane, broadcastTerminalInput, toast } = useApp()
   const settingsRef = useRef(settings)
   settingsRef.current = settings
@@ -292,72 +298,173 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
 
     term.writeln(`\x1b[38;5;36m● Termite\x1b[0m connecting to \x1b[1m${tab.title}\x1b[0m ...`)
 
+    // ---- connection lifecycle with auto-reconnect ----
+    // A dropped link (laptop sleep, flaky wifi, server reboot) retries with
+    // exponential backoff; a clean `exit` or a first-connect failure (possibly
+    // bad auth — never hammer that) waits for the user instead.
+    const RECONNECT_MAX = 6
     let unsubData: (() => void) | null = null
     let disposed = false
+    let retries = 0
+    let retryTimer: number | null = null
+    let everConnected = false
+    let startupToastShown = false
+    const sessionIdRef = { current: undefined as string | undefined }
 
-    window.termite.ssh
-      .connect(tab.hostId, term.cols, term.rows)
-      .then((sessionId) => {
-        if (disposed) {
-          window.termite.ssh.disconnect(sessionId)
-          return
+    // auth-url detection, throttled: scanning 80 rendered rows per output chunk
+    // stalled the renderer under fast output
+    let scanQueued = false
+    const scanForAuthUrl = (): void => {
+      const buf = term.buffer.active
+      const first = Math.max(0, buf.length - 80)
+      const paragraphs: string[] = []
+      let paragraph = ''
+      for (let row = first; row < buf.length; row++) {
+        const line = buf.getLine(row)?.translateToString(true) ?? ''
+        paragraph += line
+        if (line.length < term.cols) {
+          paragraphs.push(paragraph)
+          paragraph = ''
         }
-        updatePane(tab.id, pane.paneId, { sessionId, status: 'connected' })
-        // Read rendered rows rather than raw chunks: xterm has already handled
-        // cursor movement and TUI repainting, so this reconstructs exactly what
-        // the user sees—including hard-wrapped OAuth URLs.
-        const scanForAuthUrl = (): void => {
-          const buf = term.buffer.active
-          const first = Math.max(0, buf.length - 80)
-          const paragraphs: string[] = []
-          let paragraph = ''
-          for (let row = first; row < buf.length; row++) {
-            const line = buf.getLine(row)?.translateToString(true) ?? ''
-            paragraph += line
-            if (line.length < term.cols) {
-              paragraphs.push(paragraph)
-              paragraph = ''
+      }
+      if (paragraph) paragraphs.push(paragraph)
+      const urls = paragraphs.flatMap((text) => text.match(/https?:\/\/[^\s"'`<>]+/g) ?? [])
+      const candidate = [...urls]
+        .reverse()
+        .map(normaliseAuthUrl)
+        .find((url) => /oauth|authorize|login|device/i.test(url) && !handledAuthUrls.current.has(url))
+      if (candidate) setAuthUrl(candidate)
+    }
+    const queueAuthScan = (): void => {
+      if (scanQueued) return
+      scanQueued = true
+      window.setTimeout(() => {
+        scanQueued = false
+        if (!disposed) scanForAuthUrl()
+      }, 400)
+    }
+
+    const connect = (): void => {
+      if (disposed) return
+      if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      const isReconnect = everConnected
+      setOverlay(isReconnect ? { kind: 'reconnecting', detail: `attempt ${Math.max(retries, 1)} of ${RECONNECT_MAX}` } : null)
+      updatePane(tab.id, pane.paneId, { status: 'connecting' })
+      window.termite.ssh
+        .connect(tab.hostId, term.cols, term.rows)
+        .then((sessionId) => {
+          if (disposed) {
+            window.termite.ssh.disconnect(sessionId)
+            return
+          }
+          sessionIdRef.current = sessionId
+          retries = 0
+          setOverlay(null)
+          updatePane(tab.id, pane.paneId, { sessionId, status: 'connected' })
+          unsubData?.()
+          unsubData = window.termite.ssh.onData(sessionId, (data) => {
+            term.write(data)
+            queueAuthScan()
+          })
+          void window.termite.ssh.subscribe(sessionId).then((initialOutput) => {
+            if (initialOutput) term.write(initialOutput)
+          })
+          window.termite.ssh.resize(sessionId, term.cols, term.rows)
+          if (isReconnect) term.writeln(`\x1b[32m⟳ Reconnected to ${tab.title}.\x1b[0m`)
+          everConnected = true
+          const startup = startupInput(hosts.find((host) => host.id === tab.hostId))
+          if (startup) {
+            window.termite.ssh.write(sessionId, startup)
+            if (!startupToastShown) {
+              startupToastShown = true
+              toast(`Startup command sent to ${tab.title}`)
             }
           }
-          if (paragraph) paragraphs.push(paragraph)
-          const urls = paragraphs.flatMap((text) => text.match(/https?:\/\/[^\s"'`<>]+/g) ?? [])
-          const candidate = [...urls]
-            .reverse()
-            .map(normaliseAuthUrl)
-            .find((url) => /oauth|authorize|login|device/i.test(url) && !handledAuthUrls.current.has(url))
-          if (candidate) setAuthUrl(candidate)
-        }
+          term.focus()
+        })
+        .catch((err) => {
+          if (disposed) return
+          const msg = err?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') ?? String(err)
+          term.writeln(`\r\n\x1b[31m✗ Connection failed:\x1b[0m ${msg}`)
+          updatePane(tab.id, pane.paneId, { status: 'error' })
+          if (everConnected) {
+            scheduleReconnect(msg)
+          } else {
+            // never auto-retry a first connect: a bad password retried six
+            // times is how accounts get locked out
+            setOverlay({ kind: 'failed', detail: msg })
+            toast(`Connection to ${tab.title} failed: ${msg}`, 'error')
+          }
+        })
+    }
 
-        // Deferred rather than run per chunk. Rebuilding 80 rows of the buffer on
-        // every echoed keystroke is work nobody asked for; a login URL is still
-        // caught the moment output settles.
-        let scanTimer: ReturnType<typeof setTimeout> | undefined
-        unsubData = window.termite.ssh.onData(sessionId, (data) => {
-          term.write(data)
-          if (scanTimer) clearTimeout(scanTimer)
-          scanTimer = setTimeout(scanForAuthUrl, 150)
-        })
-        void window.termite.ssh.subscribe(sessionId).then((initialOutput) => {
-          if (initialOutput) term.write(initialOutput)
-        })
-        term.onData((data) => {
-          window.termite.ssh.write(sessionId, data)
-          broadcastTerminalInput(tab.id, pane.paneId, data)
-        })
-        term.onResize(({ cols, rows }) => window.termite.ssh.resize(sessionId, cols, rows))
-        const startup = startupInput(hosts.find((host) => host.id === tab.hostId))
-        if (startup) {
-          window.termite.ssh.write(sessionId, startup)
-          toast(`Startup command sent to ${tab.title}`)
+    const scheduleReconnect = (reason?: string): void => {
+      if (disposed || retryTimer) return
+      if (retries >= RECONNECT_MAX) {
+        term.writeln(`\r\n\x1b[31m✗ Gave up after ${RECONNECT_MAX} reconnect attempts.\x1b[0m`)
+        setOverlay({ kind: 'failed', detail: reason })
+        return
+      }
+      const delay = Math.min(30000, 1000 * 2 ** retries)
+      retries++
+      setOverlay({ kind: 'reconnecting', detail: `attempt ${retries} of ${RECONNECT_MAX}` })
+      term.writeln(
+        `\r\n\x1b[33m⟳ Connection lost — reconnecting in ${Math.round(delay / 1000)}s ` +
+          `(attempt ${retries}/${RECONNECT_MAX}). Press any key to retry now.\x1b[0m`
+      )
+      retryTimer = window.setTimeout(connect, delay)
+    }
+    reconnectNowRef.current = () => {
+      retries = 0
+      connect()
+    }
+
+    // status events tell us how a session ended: clean exit vs dropped link
+    const unsubStatus = window.termite.ssh.onStatus((info) => {
+      if (disposed || info.sessionId !== sessionIdRef.current) return
+      if (info.status === 'disconnected') {
+        unsubData?.()
+        unsubData = null
+        sessionIdRef.current = undefined
+        if (info.clean) {
+          term.writeln('\r\n\x1b[2mSession ended. Press Enter or click Reconnect to start a new one.\x1b[0m')
+          setOverlay({ kind: 'ended' })
+        } else {
+          scheduleReconnect()
         }
-        term.focus()
-      })
-      .catch((err) => {
-        const msg = err?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') ?? String(err)
-        term.writeln(`\r\n\x1b[31m✗ Connection failed:\x1b[0m ${msg}`)
-        updatePane(tab.id, pane.paneId, { status: 'error' })
-        toast(`Connection to ${tab.title} failed: ${msg}`, 'error')
-      })
+      } else if (info.status === 'error') {
+        scheduleReconnect(info.error)
+      }
+    })
+
+    // input wired once; routes to whichever session is current
+    term.onData((data) => {
+      if (retryTimer) {
+        // any key during the countdown retries immediately
+        clearTimeout(retryTimer)
+        retryTimer = null
+        connect()
+        return
+      }
+      const state = overlayRef.current
+      if (state?.kind === 'ended' || state?.kind === 'failed') {
+        if (data === '\r') connect()
+        return
+      }
+      const sid = sessionIdRef.current
+      if (!sid) return
+      window.termite.ssh.write(sid, data)
+      broadcastTerminalInput(tab.id, pane.paneId, data)
+    })
+    term.onResize(({ cols, rows }) => {
+      const sid = sessionIdRef.current
+      if (sid) window.termite.ssh.resize(sid, cols, rows)
+    })
+
+    connect()
 
     // mark pane active + refocus the terminal whenever it's clicked.
     // (Without the explicit focus() call, clicking back into an already-active
@@ -384,9 +491,12 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
     return () => {
       disposed = true
       startedRef.current = false
+      if (retryTimer) clearTimeout(retryTimer)
+      reconnectNowRef.current = () => undefined
       el.removeEventListener('contextmenu', onContextMenu)
       el.removeEventListener('focusin', onFocusIn)
       el.removeEventListener('mousedown', onMouseDown)
+      unsubStatus()
       unsubData?.()
       term.dispose()
       termRef.current = null
@@ -480,6 +590,35 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       style={{ ['--term-bg' as string]: termBg }}
     >
       <div className="terminal-mount" ref={containerRef} />
+      {overlay && (
+        <div className={`term-overlay ${overlay.kind}`}>
+          {overlay.kind === 'reconnecting' ? (
+            <>
+              <span className="term-overlay-spinner" aria-hidden />
+              <span className="term-overlay-text">
+                Reconnecting to {tab.title}
+                {overlay.detail ? ` — ${overlay.detail}` : ''}
+              </span>
+              <button className="btn" onMouseDown={(e) => e.preventDefault()} onClick={() => reconnectNowRef.current()}>
+                Retry now
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="term-overlay-text">
+                {overlay.kind === 'ended' ? 'Session ended' : `Connection failed${overlay.detail ? `: ${overlay.detail}` : ''}`}
+              </span>
+              <button
+                className="btn primary"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => reconnectNowRef.current()}
+              >
+                Reconnect
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {active && (
         <div className="terminal-actions" onMouseDown={(e) => e.preventDefault()}>
           <button

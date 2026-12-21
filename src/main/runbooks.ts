@@ -8,6 +8,9 @@ interface ActiveRun {
   cancelled: boolean
   clients: Set<Client>
   channels: Set<ClientChannel>
+  /** rejects the moment the run is cancelled — races pending connects */
+  onCancel: Promise<never>
+  triggerCancel: () => void
 }
 
 /** Wrap a step command for the chosen remote interpreter. */
@@ -43,7 +46,12 @@ export class RunbookRunner {
     const runbook = this.store.getRunbook(runbookId)
     if (!runbook) throw new Error('Runbook not found')
     const runId = uuid()
-    const state: ActiveRun = { cancelled: false, clients: new Set(), channels: new Set() }
+    let triggerCancel = (): void => undefined
+    const onCancel = new Promise<never>((_resolve, reject) => {
+      triggerCancel = () => reject(new Error('cancelled'))
+    })
+    onCancel.catch(() => undefined) // consumed here so an unraced cancel never becomes an unhandled rejection
+    const state: ActiveRun = { cancelled: false, clients: new Set(), channels: new Set(), onCancel, triggerCancel }
     this.runs.set(runId, state)
     void this.execute(runId, runbook, state)
     return runId
@@ -60,6 +68,7 @@ export class RunbookRunner {
     const state = this.runs.get(runId)
     if (!state) return
     state.cancelled = true
+    state.triggerCancel() // aborts hosts still in the connecting phase immediately
     for (const ch of state.channels) {
       try {
         ch.close()
@@ -176,6 +185,7 @@ export class RunbookRunner {
   private runOnHost(runId: string, step: RunbookStep, hostId: string, state: ActiveRun): Promise<boolean> {
     return new Promise((resolve) => {
       const done = (ok: boolean, exitCode?: number, error?: string): void => {
+        this.flushData()
         this.send({ runId, kind: 'host-done', stepId: step.id, hostId, exitCode, ok, error })
         resolve(ok)
       }
@@ -183,8 +193,15 @@ export class RunbookRunner {
       this.send({ runId, kind: 'host-start', stepId: step.id, hostId })
       if (state.cancelled) return done(false, undefined, 'cancelled')
 
-      this.ssh
-        .connectForHost(hostId)
+      // the race lets Cancel interrupt a host that is still connecting; if the
+      // connection resolves after losing the race, close it instead of leaking it
+      const connecting = this.ssh.connectForHost(hostId)
+      let raceLost = false
+      connecting.then(({ client }) => {
+        if (raceLost) client.end()
+      }).catch(() => undefined)
+
+      Promise.race([connecting, state.onCancel])
         .then(({ client }) => {
           state.clients.add(client)
           const finish = (ok: boolean, code?: number, error?: string): void => {
@@ -200,37 +217,66 @@ export class RunbookRunner {
             state.channels.add(channel)
 
             let timer: NodeJS.Timeout | undefined
+            let timedOut = false
             if (step.timeoutSec && step.timeoutSec > 0) {
               timer = setTimeout(() => {
-                this.send({
-                  runId, kind: 'data', stepId: step.id, hostId,
-                  data: `\r\n[termite] timeout after ${step.timeoutSec}s — closing channel\r\n`
-                })
+                timedOut = true
+                this.queueData(runId, step.id, hostId,
+                  `\r\n[termite] timeout after ${step.timeoutSec}s — closing channel\r\n`)
                 channel.close()
               }, step.timeoutSec * 1000)
             }
 
             channel.on('data', (d: Buffer) =>
-              this.send({ runId, kind: 'data', stepId: step.id, hostId, data: d.toString('utf8') })
+              this.queueData(runId, step.id, hostId, d.toString('utf8'))
             )
             channel.stderr?.on('data', (d: Buffer) =>
-              this.send({ runId, kind: 'data', stepId: step.id, hostId, data: d.toString('utf8') })
+              this.queueData(runId, step.id, hostId, d.toString('utf8'))
             )
             channel.on('close', (code: number | null) => {
               if (timer) clearTimeout(timer)
               state.channels.delete(channel)
-              const exit = code ?? (state.cancelled ? 130 : 0)
-              finish(exit === 0 && !state.cancelled, exit, state.cancelled ? 'cancelled' : undefined)
+              // a null exit code means the command never reported success — it
+              // was timed out, signal-killed, or the link dropped. That is a
+              // failure; treating it as exit 0 let broken steps march on.
+              if (timedOut) return finish(false, undefined, `timeout after ${step.timeoutSec}s`)
+              if (state.cancelled) return finish(false, code ?? 130, 'cancelled')
+              if (code === null) return finish(false, undefined, 'no exit status (killed or connection lost)')
+              finish(code === 0, code)
             })
           })
         })
         .catch((err: Error) => {
-          this.send({
-            runId, kind: 'data', stepId: step.id, hostId,
-            data: `\r\n[termite] connection failed: ${err.message}\r\n`
-          })
+          raceLost = true
+          this.queueData(runId, step.id, hostId, `\r\n[termite] connection failed: ${err.message}\r\n`)
           done(false, undefined, err.message)
         })
     })
+  }
+
+  // ---- output batching: one IPC message per ~100ms per host, not per chunk ----
+  private pendingData = new Map<string, RunbookEvent>()
+  private flushTimer: NodeJS.Timeout | null = null
+
+  private queueData(runId: string, stepId: string, hostId: string, text: string): void {
+    const key = `${runId}:${stepId}:${hostId}`
+    const pending = this.pendingData.get(key)
+    if (pending) {
+      pending.data = (pending.data ?? '') + text
+    } else {
+      this.pendingData.set(key, { runId, kind: 'data', stepId, hostId, data: text })
+    }
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => this.flushData(), 100)
+    }
+  }
+
+  private flushData(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    for (const event of this.pendingData.values()) this.send(event)
+    this.pendingData.clear()
   }
 }

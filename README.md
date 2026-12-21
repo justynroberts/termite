@@ -31,6 +31,9 @@ manager yet.
 **Terminal**
 - Tabbed SSH terminals (xterm.js on the WebGL renderer, 256-color), Ctrl+Tab to switch,
   middle-click to close
+- **Auto-reconnect** — a dropped link reconnects with exponential backoff, keeping your
+  scrollback (press any key to retry immediately); clean exits and failed first connects get a
+  one-click Reconnect instead. SFTP tabs and port-forward tunnels heal themselves the same way
 - Powerline prompts and Nerd Font icons work without configuration — the core Powerline
   glyphs (``…) are drawn by the renderer itself in any font, and the official
   Symbols Nerd Font is bundled for the extended icon set (git branch, web, folders, …);
@@ -225,9 +228,11 @@ Regenerate it after design tweaks with `npm run icon`.
 
 ## Security notes
 
-- Passwords, private keys, passphrases, and your API key are encrypted with the OS keychain before touching disk (`termite-store.json` in the app's user-data folder).
-- The renderer never sees stored secrets — all SSH happens in the main process behind a typed IPC bridge with `contextIsolation` on.
-- Host keys are pinned on first use; a changed fingerprint refuses the connection and warns you.
+- Passwords, private keys, passphrases, and your API key are encrypted with the OS keychain before touching disk (`termite-store.json` in the app's user-data folder). If the keychain is unavailable, saving a secret fails loudly — nothing is ever silently stored in plaintext.
+- The renderer never sees stored secrets — all SSH happens in the main process behind a typed IPC bridge with `contextIsolation` on and the Chromium sandbox enabled; packaged builds lock down Electron fuses (no `ELECTRON_RUN_AS_NODE`, no `--inspect`, ASAR integrity enforced).
+- Host keys: the first connection shows the server's fingerprint and asks before trusting; the pinned key is required from then on, and a changed fingerprint refuses the connection and warns you.
+- SFTP downloads sanitize server-supplied filenames, so a hostile server can't write outside your chosen folder.
+- Session transcripts and the audit trail are kept locally for 30 days, then pruned.
 - Your Anthropic API key is only ever sent to the Anthropic API.
 
 ## License

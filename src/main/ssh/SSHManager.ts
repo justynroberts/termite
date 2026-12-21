@@ -1,6 +1,6 @@
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import { createHash } from 'crypto'
-import { createServer, type Server, type Socket } from 'net'
+import { createServer, Socket, type Server } from 'net'
 import { EventEmitter } from 'events'
 import { v4 as uuid } from 'uuid'
 import type { Host, PortForward } from '../../shared/types'
@@ -26,6 +26,7 @@ export interface SftpSession {
   hostId: string
   client: Client
   sftp: SFTPWrapper
+  alive: boolean
 }
 
 interface ActiveForward {
@@ -33,7 +34,12 @@ interface ActiveForward {
   client: Client
   server?: Server
   sockets: Set<Socket>
+  retries: number
+  retryTimer?: NodeJS.Timeout
+  stopped?: boolean
 }
+
+const FORWARD_MAX_RETRIES = 6
 
 export interface HostKeyPrompt {
   host: string
@@ -88,15 +94,28 @@ export class SSHManager extends EventEmitter {
     return cfg
   }
 
+  /** pending first-contact host key decisions, keyed by host:port */
+  private hostKeyPrompts = new Map<string, Array<(ok: boolean) => void>>()
+
   private async verifyHostKey(host: Host, key: Buffer): Promise<boolean> {
     const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
     const id = `${host.hostname}:${host.port || 22}`
     const known = this.store.getKnownHost(id)
     if (!known) {
-      // trust on first use, record it
-      this.store.saveKnownHost({ host: id, fingerprint, addedAt: Date.now() })
-      this.emit('hostkey:new', { host: id, fingerprint } satisfies HostKeyPrompt)
-      return true
+      // First contact: ask the user before trusting anything. A MITM on the very
+      // first connection would otherwise be pinned permanently and silently.
+      return new Promise<boolean>((resolve) => {
+        const pending = this.hostKeyPrompts.get(id)
+        if (pending) {
+          // another session is already asking about this host — share the answer
+          pending.push(resolve)
+          return
+        }
+        this.hostKeyPrompts.set(id, [resolve])
+        this.emit('hostkey:new', { host: id, fingerprint } satisfies HostKeyPrompt)
+        // no UI answer (headless runbook, user walked away) → refuse after 60s
+        setTimeout(() => this.answerHostKey(id, false, fingerprint, true), 60000)
+      })
     }
     if (known.fingerprint === fingerprint) return true
     // mismatch — refuse and surface to UI
@@ -130,6 +149,16 @@ export class SSHManager extends EventEmitter {
     }
   }
 
+  /** Resolve a pending first-contact prompt. Trusting records the pin. */
+  answerHostKey(id: string, trust: boolean, fingerprint: string, fromTimeout = false): void {
+    const pending = this.hostKeyPrompts.get(id)
+    if (!pending) return
+    this.hostKeyPrompts.delete(id)
+    if (trust) this.store.saveKnownHost({ host: id, fingerprint, addedAt: Date.now() })
+    if (fromTimeout && pending.length) this.emit('hostkey:timeout', { host: id })
+    for (const resolve of pending) resolve(trust)
+  }
+
   /** Connect a Client, chaining through the jump host if configured. */
   private connectClient(host: Host, depth = 0): Promise<Client> {
     if (depth > 3) return Promise.reject(new Error('Jump host chain too deep'))
@@ -139,44 +168,81 @@ export class SSHManager extends EventEmitter {
       const attempt = async (): Promise<void> => {
         const cfg = await this.buildConfig(host)
         const client = new Client()
+        let settled = false
+        let jumpToClean: Client | null = null
 
-        const onError = (err: Error): void => {
-          client.removeAllListeners()
-          reject(err)
-        }
+        // Single permanent error listener: rejects during the handshake, and
+        // swallows late socket errors afterwards. An 'error' event on an
+        // EventEmitter with no listener is a fatal exception in the main
+        // process — one dropped connection must never take the whole app down.
+        client.on('error', (err: Error) => {
+          if (!settled) {
+            settled = true
+            jumpToClean?.end()
+            reject(err)
+          } else {
+            this.emit('client:error', { host: host.label, error: err.message })
+          }
+        })
 
         client.on('keyboard-interactive', (_name, _instr, _lang, prompts, finish) => {
-          // answer every prompt with the stored password (typical single-prompt case)
-          finish(prompts.map(() => host.password ?? ''))
+          // Answer only the typical single password prompt. Blindly answering
+          // every prompt would also feed the password to 2FA/verification
+          // prompts — fail those instead of leaking the password into them.
+          if (prompts.length === 1 && /pass(word|phrase)?/i.test(prompts[0]?.prompt ?? '')) {
+            finish([host.password ?? ''])
+          } else {
+            finish([])
+          }
         })
 
         if (host.jumpHostId) {
           const jumpHost = this.store.getHostRaw(host.jumpHostId)
           if (!jumpHost) return reject(new Error('Jump host not found'))
           const jumpClient = await this.connectClient(jumpHost, depth + 1)
+          // if the target connection never comes up, don't leak the jump connection
+          jumpToClean = jumpClient
+          // forwardOut has no timeout of its own: if the bastion never answers,
+          // nothing below ever runs and the connect promise would hang forever
+          const forwardTimer = setTimeout(() => {
+            if (!settled) {
+              settled = true
+              jumpClient.end()
+              reject(new Error(`Jump host ${jumpHost.label}: timed out opening channel to ${host.hostname}`))
+            }
+          }, 30000)
           jumpClient.forwardOut('127.0.0.1', 0, host.hostname, host.port || 22, (err, stream) => {
+            clearTimeout(forwardTimer)
+            if (settled) {
+              jumpClient.end()
+              return
+            }
             if (err) {
               jumpClient.end()
-              return reject(err)
+              settled = true
+              reject(err)
+              return
             }
             client
               .on('ready', () => {
-                client.removeListener('error', onError)
                 interactive(client)
                 client.on('close', () => jumpClient.end())
-                resolve(client)
+                if (!settled) {
+                  settled = true
+                  resolve(client)
+                }
               })
-              .on('error', onError)
               .connect({ ...cfg, sock: stream, host: undefined })
           })
         } else {
           client
             .on('ready', () => {
-              client.removeListener('error', onError)
               interactive(client)
-              resolve(client)
+              if (!settled) {
+                settled = true
+                resolve(client)
+              }
             })
-            .on('error', onError)
             .connect(cfg)
         }
       }
@@ -236,11 +302,22 @@ export class SSHManager extends EventEmitter {
         this.activity?.append(sessionId, text)
         if (session.subscribed) this.emit('session:data', sessionId, data)
       })
+      // 'exit' only arrives when the remote shell ends on its own (user typed
+      // `exit`, shell crashed). A dropped network link never delivers it, which
+      // is how the renderer tells deliberate logouts from failures to reconnect.
+      let sawExit = false
+      let exitCode: number | undefined
+      channel.on('exit', (code: number | null) => {
+        sawExit = true
+        exitCode = code ?? undefined
+      })
       channel.on('close', () => {
         this.closedOutput.set(sessionId, session.pendingOutput.join(''))
         setTimeout(() => this.closedOutput.delete(sessionId), 60000)
-        this.activity?.end(sessionId)
-        this.emit('session:status', { sessionId, hostId, hostLabel: host.label, status: 'disconnected' })
+        this.activity?.end(sessionId, sawExit ? 'ok' : 'error')
+        this.emit('session:status', {
+          sessionId, hostId, hostLabel: host.label, status: 'disconnected', clean: sawExit, exitCode
+        })
         this.shells.delete(sessionId)
         client.end()
       })
@@ -261,17 +338,31 @@ export class SSHManager extends EventEmitter {
   }
 
   write(sessionId: string, data: string): void {
-    this.shells.get(sessionId)?.channel.write(data)
+    const s = this.shells.get(sessionId)
+    if (!s) return
+    try {
+      if (s.channel.writable) s.channel.write(data)
+    } catch {
+      /* channel died between lookup and write — the close event handles cleanup */
+    }
   }
 
   resize(sessionId: string, cols: number, rows: number): void {
-    this.shells.get(sessionId)?.channel.setWindow(rows, cols, 0, 0)
+    try {
+      this.shells.get(sessionId)?.channel.setWindow(rows, cols, 0, 0)
+    } catch {
+      /* ignore resize on a dead channel */
+    }
   }
 
   closeShell(sessionId: string): void {
     const s = this.shells.get(sessionId)
     if (s) {
-      s.channel.close()
+      try {
+        s.channel.close()
+      } catch {
+        /* already closed */
+      }
       s.client.end()
       this.shells.delete(sessionId)
     }
@@ -299,19 +390,38 @@ export class SSHManager extends EventEmitter {
     const s = this.shells.get(sessionId)
     if (!s) return Promise.reject(new Error('Session not found'))
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('exec timeout')), timeoutMs)
+      let settled = false
+      let activeStream: ClientChannel | null = null
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        try {
+          activeStream?.close()
+        } catch {
+          /* best effort */
+        }
+        reject(new Error('exec timeout'))
+      }, timeoutMs)
       s.client.exec(command, (err, stream) => {
         if (err) {
           clearTimeout(timer)
-          return reject(err)
+          if (!settled) {
+            settled = true
+            reject(err)
+          }
+          return
         }
+        activeStream = stream
         let stdout = ''
         let stderr = ''
         stream.on('data', (d: Buffer) => (stdout += d.toString()))
         stream.stderr.on('data', (d: Buffer) => (stderr += d.toString()))
         stream.on('close', (code: number) => {
           clearTimeout(timer)
-          resolve({ stdout, stderr, code: code ?? 0 })
+          if (!settled) {
+            settled = true
+            resolve({ stdout, stderr, code: code ?? 0 })
+          }
         })
       })
     })
@@ -329,14 +439,34 @@ export class SSHManager extends EventEmitter {
       client.sftp((err, s) => (err ? reject(err) : resolve(s)))
     })
     const sftpId = uuid()
-    this.sftps.set(sftpId, { sftpId, hostId, client, sftp })
-    client.on('close', () => this.sftps.delete(sftpId))
+    const session: SftpSession = { sftpId, hostId, client, sftp, alive: true }
+    this.sftps.set(sftpId, session)
+    client.on('close', () => {
+      if (session.client === client) session.alive = false
+    })
     return sftpId
   }
 
-  getSftp(sftpId: string): SftpSession {
+  /**
+   * Returns the SFTP session, transparently reconnecting if the underlying
+   * connection has dropped — a laptop sleep must not strand the file browser.
+   */
+  async ensureSftp(sftpId: string): Promise<SftpSession> {
     const s = this.sftps.get(sftpId)
     if (!s) throw new Error('SFTP session not found')
+    if (s.alive) return s
+    const host = this.store.getHostRaw(s.hostId)
+    if (!host) throw new Error('Host not found')
+    const client = await this.connectClient(host)
+    const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+      client.sftp((err, wrapper) => (err ? reject(err) : resolve(wrapper)))
+    })
+    s.client = client
+    s.sftp = sftp
+    s.alive = true
+    client.on('close', () => {
+      if (s.client === client) s.alive = false
+    })
     return s
   }
 
@@ -357,13 +487,16 @@ export class SSHManager extends EventEmitter {
     const host = this.store.getHostRaw(forward.hostId)
     if (!host) throw new Error('Host not found')
     const client = await this.connectClient(host)
-    const active: ActiveForward = { forward, client, sockets: new Set() }
+    const active: ActiveForward = { forward, client, sockets: new Set(), retries: 0 }
 
+    // handlers must read active.client, not a captured client — the connection
+    // is swapped in place when a dropped tunnel reconnects
     if (forward.type === 'local') {
       const server = createServer((socket) => {
         active.sockets.add(socket)
+        socket.on('error', () => socket.destroy())
         socket.on('close', () => active.sockets.delete(socket))
-        client.forwardOut(socket.remoteAddress ?? '127.0.0.1', socket.remotePort ?? 0,
+        active.client.forwardOut(socket.remoteAddress ?? '127.0.0.1', socket.remotePort ?? 0,
           forward.dstHost, forward.dstPort, (err, stream) => {
             if (err) return socket.destroy()
             socket.pipe(stream).pipe(socket)
@@ -375,21 +508,7 @@ export class SSHManager extends EventEmitter {
       })
       active.server = server
     } else if (forward.type === 'remote') {
-      await new Promise<void>((resolve, reject) => {
-        client.forwardIn(forward.srcHost || '0.0.0.0', forward.srcPort, (err) =>
-          err ? reject(err) : resolve()
-        )
-      })
-      client.on('tcp connection', (_info, accept) => {
-        const stream = accept()
-        const socket = new (require('net').Socket)()
-        active.sockets.add(socket)
-        socket.connect(forward.dstPort, forward.dstHost || '127.0.0.1', () => {
-          stream.pipe(socket).pipe(stream)
-        })
-        socket.on('error', () => stream.close())
-        socket.on('close', () => active.sockets.delete(socket))
-      })
+      await this.setupRemoteForward(active)
     } else {
       // dynamic: minimal SOCKS5 (no-auth, CONNECT only)
       const server = createServer((socket) => {
@@ -415,7 +534,7 @@ export class SSHManager extends EventEmitter {
               socket.write(Buffer.from([0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
               return socket.destroy()
             }
-            client.forwardOut('127.0.0.1', 0, dstHost, dstPort, (err, stream) => {
+            active.client.forwardOut('127.0.0.1', 0, dstHost, dstPort, (err, stream) => {
               if (err) {
                 socket.write(Buffer.from([0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
                 return socket.destroy()
@@ -434,15 +553,81 @@ export class SSHManager extends EventEmitter {
     }
 
     this.forwards.set(forward.id, active)
-    client.on('close', () => {
-      this.stopForward(forward.id)
-      this.emit('forward:closed', forward.id)
+    this.watchForwardClient(active, host)
+  }
+
+  /** Re-establish remote → local listening on (a possibly new) connection. */
+  private setupRemoteForward(active: ActiveForward): Promise<void> {
+    const { forward } = active
+    const client = active.client
+    client.on('tcp connection', (_info, accept) => {
+      const stream = accept()
+      const socket = new Socket()
+      active.sockets.add(socket)
+      socket.connect(forward.dstPort, forward.dstHost || '127.0.0.1', () => {
+        stream.pipe(socket).pipe(stream)
+      })
+      socket.on('error', () => stream.close())
+      socket.on('close', () => active.sockets.delete(socket))
     })
+    return new Promise<void>((resolve, reject) => {
+      // default the remote bind to loopback — 0.0.0.0 would expose the tunneled
+      // local service to the remote machine's whole network unless asked for
+      client.forwardIn(forward.srcHost || '127.0.0.1', forward.srcPort, (err) =>
+        err ? reject(err) : resolve()
+      )
+    })
+  }
+
+  /**
+   * Auto-heal a dropped tunnel: reconnect with exponential backoff instead of
+   * silently dying. Gives up (and tells the UI) after FORWARD_MAX_RETRIES.
+   */
+  private watchForwardClient(active: ActiveForward, host: Host): void {
+    const { forward } = active
+
+    const scheduleRetry = (): void => {
+      if (active.stopped || this.forwards.get(forward.id) !== active) return
+      if (active.retries >= FORWARD_MAX_RETRIES) {
+        this.stopForward(forward.id)
+        this.emit('forward:state', { id: forward.id, state: 'closed' })
+        this.emit('forward:closed', forward.id)
+        return
+      }
+      const delay = Math.min(30000, 1000 * 2 ** active.retries)
+      active.retries++
+      this.emit('forward:state', { id: forward.id, state: 'reconnecting', attempt: active.retries })
+      active.retryTimer = setTimeout(() => {
+        void (async () => {
+          try {
+            const next = await this.connectClient(host)
+            if (active.stopped || this.forwards.get(forward.id) !== active) {
+              next.end()
+              return
+            }
+            active.client = next
+            if (forward.type === 'remote') await this.setupRemoteForward(active)
+            next.on('close', onClose)
+            active.retries = 0
+            this.emit('forward:state', { id: forward.id, state: 'restored' })
+          } catch {
+            scheduleRetry()
+          }
+        })()
+      }, delay)
+    }
+
+    const onClose = (): void => {
+      if (!active.stopped) scheduleRetry()
+    }
+    active.client.on('close', onClose)
   }
 
   stopForward(id: string): void {
     const active = this.forwards.get(id)
     if (!active) return
+    active.stopped = true
+    if (active.retryTimer) clearTimeout(active.retryTimer)
     active.server?.close()
     for (const sock of active.sockets) sock.destroy()
     active.client.end()

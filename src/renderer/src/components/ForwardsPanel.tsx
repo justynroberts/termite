@@ -1,4 +1,4 @@
-import { useEffect, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX } from 'react'
 import { v4 as uuid } from 'uuid'
 import type { PortForward } from '../../../shared/types'
 import { useApp } from '../state'
@@ -8,10 +8,16 @@ export default function ForwardsPanel(): JSX.Element {
   const { forwards, activeForwards, hosts, refreshForwards, toast } = useApp()
   const [editing, setEditing] = useState<PortForward | null>(null)
 
+  const editOriginRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!editing) return
+    if (!editing) {
+      editOriginRef.current = null
+      return
+    }
+    if (editOriginRef.current === null) editOriginRef.current = JSON.stringify(editing)
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setEditing(null)
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (editOriginRef.current === JSON.stringify(editing) || confirm('Discard unsaved changes?')) setEditing(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

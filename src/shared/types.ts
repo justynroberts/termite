@@ -87,7 +87,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   cursorBlink: true,
   scrollback: 10000,
   aiEnabled: true,
-  aiModel: 'claude-sonnet-4-5-20250929',
+  aiModel: 'claude-sonnet-5-6',
   terminalTheme: 'termite-dark',
   confirmOnClose: true,
   windowEffect: 'mica',
@@ -109,6 +109,15 @@ export interface SessionInfo {
   hostLabel: string
   status: 'connecting' | 'connected' | 'disconnected' | 'error'
   error?: string
+  /** disconnect was a clean remote exit (user typed `exit`), not a dropped link */
+  clean?: boolean
+  exitCode?: number
+}
+
+export interface ForwardStateEvent {
+  id: string
+  state: 'reconnecting' | 'restored' | 'closed'
+  attempt?: number
 }
 
 export interface FileEntry {

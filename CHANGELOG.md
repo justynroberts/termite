@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.9.0 - 2026-12-21
+
+Reliability and security overhaul: Termite now survives flaky networks, laptop sleep, and
+hostile servers.
+
+### Reliability
+- **Terminal auto-reconnect.** A dropped SSH link reconnects with exponential backoff
+  (6 attempts, any key retries immediately); scrollback is preserved. Clean `exit`s and
+  first-connect failures (possibly bad credentials — never retried automatically) show a
+  one-click **Reconnect** instead. The reconnect banner shows live attempt progress.
+- **Self-healing SFTP.** File-browser connections transparently reconnect after a drop;
+  a failed connection shows a Reconnect banner instead of loading forever. Closing the tab
+  mid-connect no longer leaks the connection.
+- **Self-healing tunnels.** Port forwards reconnect with backoff when the link drops and
+  report restore/give-up as toasts. Remote forwards now bind to loopback by default.
+- **Fixed the main-process freezes.** Session transcripts were written to disk synchronously
+  for every output chunk — fast output froze every terminal and the UI. Writes are now
+  batched (500 ms), runbook output is batched (100 ms) with structural-sharing state updates,
+  and session-log search caps per-file reads.
+- **Fixed whole-app crashes on dropped connections.** A connection error on SFTP, tunnel,
+  jump-host, or runbook connections had no error listener — one network blip could take the
+  entire app down. Every connection now handles errors, and a last-resort guard keeps one
+  bad socket from killing every open session.
+- **Jump hosts**: channel-open timeouts (no more forever-hanging connects), and bastion
+  connections are no longer leaked when the target fails.
+- **Runbooks**: timed-out or killed steps now count as failures (they previously reported
+  success and let the run march on); Cancel aborts hosts still connecting; closing a run tab
+  cancels the run and frees its output; early events no longer vanish before the run view opens.
+- **Store durability**: writes are atomic, and a corrupt store is set aside for recovery
+  instead of being silently overwritten with an empty one.
+- Failed SFTP transfers now clear from the transfer bar with an error toast instead of
+  sticking forever; Escape in editors asks before discarding unsaved changes; "Save & test"
+  for the AI key can no longer get stuck on Testing.
+
+### Security
+- **Host key verification is now ask-first.** First contact shows the fingerprint and waits
+  for your decision instead of silently trusting (mismatches were already refused).
+- **SFTP path traversal blocked**: a malicious server can no longer use crafted filenames
+  (`..\`) to write outside the chosen download folder.
+- **Secrets are never silently stored in plaintext** when the OS keychain is unavailable —
+  saving fails loudly instead.
+- Keyboard-interactive auth only answers single password prompts (your password is no longer
+  fed into unexpected 2FA prompts); session transcripts now honor the 30-day retention like
+  the audit trail; renderer-originated audit entries are allowlisted; renderer sandbox enabled;
+  Electron fuses locked down (no RunAsNode / NODE_OPTIONS / inspect, ASAR integrity enforced).
+- **Electron 33 → 45** (back in Chromium's security-patch window), Vite 8, electron-builder 26.
+
+### Changed
+- AI defaults to Claude Sonnet 5.6; model picker updated to the Claude 5 family.
+
 ## 0.8.0 - 2026-08-28
 
 ### Added

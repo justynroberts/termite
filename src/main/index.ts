@@ -13,6 +13,21 @@ let store: Store
 let ssh: SSHManager
 let activity: ActivityStore
 
+// Last-resort guard: an SSH client juggles many sockets, and a single stray
+// 'error' or EPIPE must never take down every open session. Real handling
+// lives next to each connection; this only prevents total loss.
+process.on('uncaughtException', (err) => {
+  console.error('[termite] uncaught exception:', err)
+  try {
+    activity?.audit('app.uncaught-exception', err.message, err.stack?.slice(0, 600), 'error')
+  } catch {
+    /* logging must not throw */
+  }
+})
+process.on('unhandledRejection', (reason) => {
+  console.error('[termite] unhandled rejection:', reason)
+})
+
 const isMac = process.platform === 'darwin'
 const isWin = process.platform === 'win32'
 // Mica/Acrylic need Windows 11 (build 22000+)
@@ -73,7 +88,7 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -201,6 +216,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   ssh?.shutdown()
+  activity?.flush()
   if (process.platform !== 'darwin') app.quit()
 })
 

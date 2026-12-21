@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
-  AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, Host, PortForward,
+  AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, ForwardStateEvent, Host, PortForward,
   KnownHost, Runbook, RunbookEvent, SessionLogSummary, SSHKey, SessionInfo, Snippet,
   TransferProgress, UpdateCheck
 } from '../shared/types'
@@ -46,6 +46,9 @@ export interface TermiteAPI {
     onData(sessionId: string, cb: (data: string) => void): () => void
     onStatus(cb: (info: SessionInfo) => void): () => void
     onHostKeyMismatch(cb: (info: { host: string; fingerprint: string; known?: string }) => void): () => void
+    onHostKeyNew(cb: (info: { host: string; fingerprint: string }) => void): () => void
+    onHostKeyTimeout(cb: (info: { host: string }) => void): () => void
+    answerHostKey(host: string, trust: boolean, fingerprint: string): Promise<void>
   }
   sftp: {
     open(hostId: string): Promise<string>
@@ -74,6 +77,7 @@ export interface TermiteAPI {
     start(id: string): Promise<void>
     stop(id: string): Promise<void>
     onClosed(cb: (id: string) => void): () => void
+    onState(cb: (ev: ForwardStateEvent) => void): () => void
   }
   runbooks: {
     list(): Promise<Runbook[]>
@@ -159,7 +163,10 @@ const api: TermiteAPI = {
     removeKnownHost: (host) => ipcRenderer.invoke('ssh:remove-known-host', host),
     onData: (sessionId, cb) => sub(`ssh:data:${sessionId}`, cb as (...args: unknown[]) => void),
     onStatus: (cb) => sub('ssh:status', cb as (...args: unknown[]) => void),
-    onHostKeyMismatch: (cb) => sub('ssh:hostkey-mismatch', cb as (...args: unknown[]) => void)
+    onHostKeyMismatch: (cb) => sub('ssh:hostkey-mismatch', cb as (...args: unknown[]) => void),
+    onHostKeyNew: (cb) => sub('ssh:hostkey-new', cb as (...args: unknown[]) => void),
+    onHostKeyTimeout: (cb) => sub('ssh:hostkey-timeout', cb as (...args: unknown[]) => void),
+    answerHostKey: (host, trust, fingerprint) => ipcRenderer.invoke('ssh:hostkey-answer', host, trust, fingerprint)
   },
   sftp: {
     open: (hostId) => ipcRenderer.invoke('sftp:open', hostId),
@@ -189,7 +196,8 @@ const api: TermiteAPI = {
     delete: (id) => ipcRenderer.invoke('forwards:delete', id),
     start: (id) => ipcRenderer.invoke('forwards:start', id),
     stop: (id) => ipcRenderer.invoke('forwards:stop', id),
-    onClosed: (cb) => sub('forward:closed', cb as (...args: unknown[]) => void)
+    onClosed: (cb) => sub('forward:closed', cb as (...args: unknown[]) => void),
+    onState: (cb) => sub('forward:state', cb as (...args: unknown[]) => void)
   },
   runbooks: {
     list: () => ipcRenderer.invoke('runbooks:list'),

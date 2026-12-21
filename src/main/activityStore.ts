@@ -1,9 +1,13 @@
 import { app } from 'electron'
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync, type WriteStream } from 'fs'
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, type WriteStream } from 'fs'
 import { join } from 'path'
 import { hostname, userInfo } from 'os'
 import { v4 as uuid } from 'uuid'
 import type { AuditEvent, SessionLogSummary } from '../shared/types'
+
+const SAFE_ID = /^[0-9a-fA-F-]{8,64}$/
+/** search never reads more than this much of any one transcript */
+const SEARCH_READ_CAP = 512 * 1024
 
 export class ActivityStore {
   private static readonly RETENTION_MS = 30 * 24 * 60 * 60 * 1000
@@ -13,13 +17,13 @@ export class ActivityStore {
   private readonly auditPath = join(this.root, 'audit.jsonl')
   private sessions: SessionLogSummary[]
   private readonly actor = `${userInfo().username}@${hostname()}`
-  private lastAuditPrune = 0
+  private lastPrune = 0
   private readonly streams = new Map<string, WriteStream>()
 
   constructor() {
     mkdirSync(this.logDir, { recursive: true })
     try { this.sessions = JSON.parse(readFileSync(this.indexPath, 'utf8')) } catch { this.sessions = [] }
-    this.pruneAudit()
+    this.prune()
   }
 
   start(id: string, hostId: string, hostLabel: string): void {
@@ -38,6 +42,7 @@ export class ActivityStore {
    * per-session stream that buffers and flushes on its own.
    */
   append(id: string, text: string): void {
+    if (!SAFE_ID.test(id)) return
     let stream = this.streams.get(id)
     if (!stream) {
       stream = createWriteStream(join(this.logDir, `${id}.log`), { flags: 'a' })
@@ -58,7 +63,7 @@ export class ActivityStore {
     stream.end()
   }
 
-  /** Flush every open transcript — called before the app quits. */
+  /** Flush every open transcript — called before the app quits or reads. */
   flush(): void {
     for (const id of [...this.streams.keys()]) this.closeStream(id)
   }
@@ -73,22 +78,53 @@ export class ActivityStore {
   }
 
   list(query = ''): SessionLogSummary[] {
+    this.flush()
     const needle = query.trim().toLowerCase()
-    return this.sessions.filter((item) => !needle || item.hostLabel.toLowerCase().includes(needle) || this.read(item.id).toLowerCase().includes(needle)).slice(0, 500)
+    if (!needle) return this.sessions.slice(0, 500)
+    return this.sessions
+      .filter((item) =>
+        item.hostLabel.toLowerCase().includes(needle) ||
+        this.read(item.id, SEARCH_READ_CAP).toLowerCase().includes(needle)
+      )
+      .slice(0, 500)
   }
 
-  read(id: string): string {
+  read(id: string, cap?: number): string {
+    if (!SAFE_ID.test(id)) return ''
+    this.closeStream(id)
     const path = join(this.logDir, `${id}.log`)
-    return existsSync(path) ? readFileSync(path, 'utf8') : ''
+    try {
+      if (!existsSync(path)) return ''
+      if (cap) {
+        const size = statSync(path).size
+        if (size > cap) return '' // skip huge transcripts during search instead of stalling
+      }
+      return readFileSync(path, 'utf8')
+    } catch {
+      return ''
+    }
   }
 
   audit(action: string, target?: string, detail?: string, outcome: AuditEvent['outcome'] = 'info'): void {
-    this.pruneAudit()
-    appendFileSync(this.auditPath, JSON.stringify({ id: uuid(), at: Date.now(), actor: this.actor, action, target, detail, outcome } satisfies AuditEvent) + '\n')
+    this.prune()
+    const event: AuditEvent = {
+      id: uuid(),
+      at: Date.now(),
+      actor: this.actor,
+      action: action.slice(0, 64),
+      target: target?.slice(0, 256),
+      detail: detail?.slice(0, 1024),
+      outcome
+    }
+    try {
+      appendFileSync(this.auditPath, JSON.stringify(event) + '\n')
+    } catch {
+      /* never fatal */
+    }
   }
 
   listAudit(query = ''): AuditEvent[] {
-    this.pruneAudit()
+    this.prune()
     if (!existsSync(this.auditPath)) return []
     const needle = query.trim().toLowerCase()
     return readFileSync(this.auditPath, 'utf8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as AuditEvent)
@@ -96,18 +132,57 @@ export class ActivityStore {
   }
 
   private persist(): void {
-    writeFileSync(this.indexPath, JSON.stringify(this.sessions.slice(0, 2000), null, 2))
+    try {
+      const tmp = `${this.indexPath}.tmp`
+      writeFileSync(tmp, JSON.stringify(this.sessions.slice(0, 2000), null, 2))
+      renameSync(tmp, this.indexPath)
+    } catch {
+      /* index write is best-effort */
+    }
   }
 
-  private pruneAudit(): void {
+  /** Hourly: enforce the 30-day retention on the audit trail AND the transcripts. */
+  private prune(): void {
     const now = Date.now()
-    if (now - this.lastAuditPrune < 60 * 60 * 1000) return
-    this.lastAuditPrune = now
-    if (!existsSync(this.auditPath)) return
+    if (now - this.lastPrune < 60 * 60 * 1000) return
+    this.lastPrune = now
     const cutoff = now - ActivityStore.RETENTION_MS
-    const retained = readFileSync(this.auditPath, 'utf8').split(/\r?\n/).filter(Boolean).filter((line) => {
-      try { return (JSON.parse(line) as AuditEvent).at >= cutoff } catch { return false }
-    })
-    writeFileSync(this.auditPath, retained.length ? `${retained.join('\n')}\n` : '')
+
+    // audit trail
+    try {
+      if (existsSync(this.auditPath)) {
+        const retained = readFileSync(this.auditPath, 'utf8').split(/\r?\n/).filter(Boolean).filter((line) => {
+          try { return (JSON.parse(line) as AuditEvent).at >= cutoff } catch { return false }
+        })
+        writeFileSync(this.auditPath, retained.length ? `${retained.join('\n')}\n` : '')
+      }
+    } catch {
+      /* best effort */
+    }
+
+    // session transcripts: drop index entries past retention, delete their logs,
+    // and sweep orphaned .log files the index no longer knows about
+    try {
+      const expired = this.sessions.filter((s) => (s.endedAt ?? s.startedAt) < cutoff)
+      if (expired.length) {
+        this.sessions = this.sessions.filter((s) => (s.endedAt ?? s.startedAt) >= cutoff)
+        this.persist()
+      }
+      const live = new Set(this.sessions.map((s) => `${s.id}.log`))
+      for (const file of readdirSync(this.logDir)) {
+        if (!file.endsWith('.log')) continue
+        if (live.has(file)) continue
+        try {
+          if (statSync(join(this.logDir, file)).mtimeMs < cutoff) unlinkSync(join(this.logDir, file))
+        } catch {
+          /* skip */
+        }
+      }
+      for (const s of expired) {
+        try { unlinkSync(join(this.logDir, `${s.id}.log`)) } catch { /* already gone */ }
+      }
+    } catch {
+      /* best effort */
+    }
   }
 }

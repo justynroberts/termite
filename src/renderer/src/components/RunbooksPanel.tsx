@@ -22,15 +22,6 @@ export default function RunbooksPanel(): JSX.Element {
   const { runbooks, refreshRunbooks, runRunbook, hosts, toast } = useApp()
   const [editing, setEditing] = useState<Runbook | null>(null)
 
-  useEffect(() => {
-    if (!editing) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setEditing(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [editing])
-
   const run = (rb: Runbook): void => {
     const bad = rb.steps.find((s) => s.hostIds.length === 0 && (s.targetTags?.length ?? 0) === 0)
     if (rb.steps.length === 0 || bad) {
@@ -116,6 +107,16 @@ function RunbookEditor({
   const [form, setForm] = useState<Runbook>(runbook)
   const [aiPrompt, setAiPrompt] = useState('')
   const [aiBusy, setAiBusy] = useState(false)
+
+  // Esc closes, but a drafted runbook is too much work to lose silently
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (JSON.stringify(form) === JSON.stringify(runbook) || confirm('Discard unsaved changes to this runbook?')) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [form, runbook, onClose])
 
   const setStep = (id: string, patch: Partial<RunbookStep>): void =>
     setForm((f) => ({ ...f, steps: f.steps.map((s) => (s.id === id ? { ...s, ...patch } : s)) }))

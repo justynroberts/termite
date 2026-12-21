@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream, promises as fsp } from 'fs'
-import { basename, join as joinPath } from 'path'
+import { basename, join as joinPath, resolve } from 'path'
 import posix from 'path/posix'
 import { v4 as uuid } from 'uuid'
 import type { SFTPWrapper } from 'ssh2'
@@ -7,12 +7,28 @@ import type { FileEntry, TransferProgress } from '../../shared/types'
 
 type ProgressFn = (p: TransferProgress) => void
 
+/**
+ * A remote filename is attacker-controlled data. One containing a path
+ * separator or `..` would let a hostile server write outside the chosen
+ * download folder (e.g. into a Startup folder) during recursive downloads.
+ */
+function isSafeRemoteName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  )
+}
+
 export function sftpList(sftp: SFTPWrapper, path: string): Promise<FileEntry[]> {
   return new Promise((resolve, reject) => {
     sftp.readdir(path, (err, list) => {
       if (err) return reject(err)
       resolve(
-        list.map((item) => {
+        list.filter((item) => isSafeRemoteName(item.filename)).map((item) => {
           const mode = item.attrs.mode ?? 0
           return {
             name: item.filename,
@@ -76,23 +92,38 @@ export async function sftpDownload(
   const filename = posix.basename(remotePath)
   let transferred = 0
 
-  await new Promise<void>((resolve, reject) => {
-    const rs = sftp.createReadStream(remotePath, { highWaterMark: 256 * 1024 })
-    const ws = createWriteStream(localPath)
-    let lastEmit = 0
-    rs.on('data', (chunk: Buffer) => {
-      transferred += chunk.length
-      const now = Date.now()
-      if (now - lastEmit > 100) {
-        lastEmit = now
-        onProgress({ transferId, kind: 'download', filename, transferred, total, done: false })
-      }
+  try {
+    await new Promise<void>((resolvePromise, reject) => {
+      const rs = sftp.createReadStream(remotePath, { highWaterMark: 256 * 1024 })
+      const ws = createWriteStream(localPath)
+      let lastEmit = 0
+      rs.on('data', (chunk: Buffer) => {
+        transferred += chunk.length
+        const now = Date.now()
+        if (now - lastEmit > 100) {
+          lastEmit = now
+          onProgress({ transferId, kind: 'download', filename, transferred, total, done: false })
+        }
+      })
+      rs.on('error', (err: Error) => {
+        ws.destroy()
+        reject(err)
+      })
+      ws.on('error', (err: Error) => {
+        rs.destroy()
+        reject(err)
+      })
+      ws.on('close', () => resolvePromise())
+      rs.pipe(ws)
     })
-    rs.on('error', reject)
-    ws.on('error', reject)
-    ws.on('close', () => resolve())
-    rs.pipe(ws)
-  })
+  } catch (err) {
+    // a final event with the error — otherwise the progress bar sticks forever
+    onProgress({
+      transferId, kind: 'download', filename, transferred, total, done: true,
+      error: err instanceof Error ? err.message : String(err)
+    })
+    throw err
+  }
   onProgress({ transferId, kind: 'download', filename, transferred: total, total, done: true })
 }
 
@@ -108,23 +139,37 @@ export async function sftpUpload(
   const filename = basename(localPath)
   let transferred = 0
 
-  await new Promise<void>((resolve, reject) => {
-    const rs = createReadStream(localPath, { highWaterMark: 256 * 1024 })
-    const ws = sftp.createWriteStream(remotePath)
-    let lastEmit = 0
-    rs.on('data', (chunk: string | Buffer) => {
-      transferred += chunk.length
-      const now = Date.now()
-      if (now - lastEmit > 100) {
-        lastEmit = now
-        onProgress({ transferId, kind: 'upload', filename, transferred, total, done: false })
-      }
+  try {
+    await new Promise<void>((resolvePromise, reject) => {
+      const rs = createReadStream(localPath, { highWaterMark: 256 * 1024 })
+      const ws = sftp.createWriteStream(remotePath)
+      let lastEmit = 0
+      rs.on('data', (chunk: string | Buffer) => {
+        transferred += chunk.length
+        const now = Date.now()
+        if (now - lastEmit > 100) {
+          lastEmit = now
+          onProgress({ transferId, kind: 'upload', filename, transferred, total, done: false })
+        }
+      })
+      rs.on('error', (err: Error) => {
+        ws.destroy()
+        reject(err)
+      })
+      ws.on('error', (err: Error) => {
+        rs.destroy()
+        reject(err)
+      })
+      ws.on('close', () => resolvePromise())
+      rs.pipe(ws)
     })
-    rs.on('error', reject)
-    ws.on('error', reject)
-    ws.on('close', () => resolve())
-    rs.pipe(ws)
-  })
+  } catch (err) {
+    onProgress({
+      transferId, kind: 'upload', filename, transferred, total, done: true,
+      error: err instanceof Error ? err.message : String(err)
+    })
+    throw err
+  }
   onProgress({ transferId, kind: 'upload', filename, transferred: total, total, done: true })
 }
 
@@ -137,8 +182,11 @@ export async function sftpDownloadDir(
 ): Promise<void> {
   await fsp.mkdir(localPath, { recursive: true })
   const entries = await sftpList(sftp, remotePath)
+  const base = resolve(localPath)
   for (const entry of entries) {
     const local = joinPath(localPath, entry.name)
+    // belt and braces on top of the sftpList name filter
+    if (resolve(local) !== joinPath(base, entry.name)) continue
     if (entry.isDirectory && !entry.isSymlink) {
       await sftpDownloadDir(sftp, entry.path, local, onProgress)
     } else if (!entry.isDirectory) {

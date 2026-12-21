@@ -26,15 +26,23 @@ export default function SftpView({ tab, visible }: Props): JSX.Element {
   const { updateTab, toast } = useApp()
   const [local, setLocal] = useState<PaneState>({ ...emptyPane })
   const [remote, setRemote] = useState<PaneState>({ ...emptyPane })
+  const [connectError, setConnectError] = useState<string | null>(null)
   const sftpIdRef = useRef<string | null>(tab.sftpId ?? null)
   const startedRef = useRef(false)
+  // monotonically increasing tokens so a slow directory listing can never
+  // overwrite the pane with stale contents after a newer navigation
+  const localSeqRef = useRef(0)
+  const remoteSeqRef = useRef(0)
 
   const loadLocal = useCallback(async (path: string) => {
+    const seq = ++localSeqRef.current
     setLocal((p) => ({ ...p, loading: true }))
     try {
       const entries = await window.termite.fs.list(path)
+      if (seq !== localSeqRef.current) return
       setLocal({ path, entries: sortEntries(entries), selected: new Set(), loading: false })
     } catch (err) {
+      if (seq !== localSeqRef.current) return
       toast(`Cannot read ${path}: ${msg(err)}`, 'error')
       setLocal((p) => ({ ...p, loading: false }))
     }
@@ -43,34 +51,51 @@ export default function SftpView({ tab, visible }: Props): JSX.Element {
   const loadRemote = useCallback(async (path: string) => {
     const sftpId = sftpIdRef.current
     if (!sftpId) return
+    const seq = ++remoteSeqRef.current
     setRemote((p) => ({ ...p, loading: true }))
     try {
       const entries = await window.termite.sftp.list(sftpId, path)
+      if (seq !== remoteSeqRef.current) return
       setRemote({ path, entries: sortEntries(entries), selected: new Set(), loading: false })
     } catch (err) {
+      if (seq !== remoteSeqRef.current) return
       toast(`Cannot read ${path}: ${msg(err)}`, 'error')
       setRemote((p) => ({ ...p, loading: false }))
     }
   }, [toast])
 
-  // connect once
+  const connect = useCallback(async () => {
+    setConnectError(null)
+    try {
+      const home = await window.termite.fs.home()
+      await loadLocal(home)
+      const sftpId = await window.termite.sftp.open(tab.hostId)
+      if (!startedRef.current) {
+        // tab was closed while connecting — don't orphan the connection
+        void window.termite.sftp.close(sftpId)
+        return
+      }
+      sftpIdRef.current = sftpId
+      updateTab(tab.id, { sftpId, status: 'connected' })
+      const remoteHome = await window.termite.sftp.home(sftpId)
+      await loadRemote(remoteHome)
+    } catch (err) {
+      updateTab(tab.id, { status: 'error' })
+      setConnectError(msg(err))
+      setRemote((p) => ({ ...p, loading: false }))
+      toast(`SFTP connection failed: ${msg(err)}`, 'error')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.id, tab.hostId, loadLocal, loadRemote, updateTab, toast])
+
+  // connect once; clean up the connection if the tab closes mid-handshake
   useEffect(() => {
     if (startedRef.current) return
     startedRef.current = true
-    ;(async () => {
-      try {
-        const home = await window.termite.fs.home()
-        await loadLocal(home)
-        const sftpId = await window.termite.sftp.open(tab.hostId)
-        sftpIdRef.current = sftpId
-        updateTab(tab.id, { sftpId, status: 'connected' })
-        const remoteHome = await window.termite.sftp.home(sftpId)
-        await loadRemote(remoteHome)
-      } catch (err) {
-        updateTab(tab.id, { status: 'error' })
-        toast(`SFTP connection failed: ${msg(err)}`, 'error')
-      }
-    })()
+    void connect()
+    return () => {
+      startedRef.current = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -136,7 +161,15 @@ export default function SftpView({ tab, visible }: Props): JSX.Element {
   }
 
   return (
-    <div className="sftp-view" style={{ display: visible ? 'flex' : 'none' }}>
+    <div className="sftp-view" style={{ display: visible ? 'flex' : 'none', position: 'relative' }}>
+      {connectError && (
+        <div className="term-overlay failed">
+          <span className="term-overlay-text">SFTP connection failed: {connectError}</span>
+          <button className="btn primary" onClick={() => void connect()}>
+            Reconnect
+          </button>
+        </div>
+      )}
       <Pane
         side="local"
         title="Local"

@@ -32,7 +32,8 @@ export default function App(): JSX.Element {
   const {
     view, setView, tabs, activeTabId, setActiveTabId, closeTab, aiOpen, setAiOpen,
     transfers, toasts, toast, settings, saveSettings, activeTab,
-    splitPane, closePane, duplicateTerminal, broadcastTabs, toggleBroadcast, activePaneId
+    splitPane, closePane, duplicateTerminal, broadcastTabs, toggleBroadcast, activePaneId,
+    hostKeyPrompt, answerHostKey
   } = useApp()
 
   const [materialSupported, setMaterialSupported] = useState(false)
@@ -371,6 +372,31 @@ export default function App(): JSX.Element {
         </button>
       )}
       {aboutOpen && <AboutModal onClose={() => setAboutOpen(false)} />}
+
+      {hostKeyPrompt && (
+        <div className="modal-backdrop">
+          <div className="modal" style={{ width: 480 }}>
+            <div className="modal-header">Verify new host</div>
+            <div className="modal-body">
+              <p style={{ margin: '0 0 10px' }}>
+                First connection to <strong>{hostKeyPrompt.host}</strong>. Its identity can't be
+                verified automatically — check the fingerprint against one you got from the
+                server's administrator (or trust it if this is your own machine).
+              </p>
+              <code className="inline select-text" style={{ display: 'block', wordBreak: 'break-all', padding: '7px 9px' }}>
+                {hostKeyPrompt.fingerprint}
+              </code>
+              <p style={{ margin: '10px 0 0', color: 'var(--text-2)', fontSize: 12.5 }}>
+                Trusting pins this key — Termite will warn loudly if it ever changes.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => answerHostKey(false)}>Cancel connection</button>
+              <button className="btn primary" onClick={() => answerHostKey(true)}>Trust &amp; connect</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="toast-stack">
         {toasts.map((t) => (
