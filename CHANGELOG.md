@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 - 2026-12-21
+## 0.10.0 - 2026-12-21
 
 Reliability and security overhaul: Termite now survives flaky networks, laptop sleep, and
 hostile servers.
