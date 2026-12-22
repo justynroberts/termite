@@ -293,6 +293,8 @@ export class SSHManager extends EventEmitter {
         const text = data.toString('utf8')
         if (!session.subscribed) session.pendingOutput.push(text)
         this.activity?.append(sessionId, text)
+        // raw tap for session recording — fires for every chunk, subscribed or not
+        this.emit('session:output', sessionId, text)
         // Keep roughly the last 64KB for AI context. The length is carried as a
         // running total: summing the array on every chunk re-walked tens of
         // thousands of entries per keystroke, since an echoed character arrives
@@ -308,6 +310,7 @@ export class SSHManager extends EventEmitter {
         const text = data.toString('utf8')
         if (!session.subscribed) session.pendingOutput.push(text)
         this.activity?.append(sessionId, text)
+        this.emit('session:output', sessionId, text)
         if (session.subscribed) this.emit('session:data', sessionId, data)
       })
       // 'exit' only arrives when the remote shell ends on its own (user typed
@@ -320,6 +323,8 @@ export class SSHManager extends EventEmitter {
         exitCode = code ?? undefined
       })
       channel.on('close', () => {
+        // lets the recorder finalise its cast file instead of leaving it open
+        this.emit('session:closed', sessionId)
         this.closedOutput.set(sessionId, session.pendingOutput.join(''))
         setTimeout(() => this.closedOutput.delete(sessionId), 60000)
         this.activity?.end(sessionId, sawExit ? 'ok' : 'error')
@@ -357,10 +362,18 @@ export class SSHManager extends EventEmitter {
 
   resize(sessionId: string, cols: number, rows: number): void {
     try {
-      this.shells.get(sessionId)?.channel.setWindow(rows, cols, 0, 0)
+      const s = this.shells.get(sessionId)
+      if (!s) return
+      s.channel.setWindow(rows, cols, 0, 0)
+      this.emit('session:resize', sessionId, cols, rows)
     } catch {
       /* ignore resize on a dead channel */
     }
+  }
+
+  /** Host id behind a live shell session (recordings label their entries from it). */
+  getShellHostId(sessionId: string): string | undefined {
+    return this.shells.get(sessionId)?.hostId
   }
 
   closeShell(sessionId: string): void {

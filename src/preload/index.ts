@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, ForwardStateEvent, HistoryEntry, Host, TmuxInfo,
-  PortForward, KnownHost, Runbook, RunbookEvent, SessionLogSummary, SSHKey, SessionInfo, Snippet,
+  PortForward, KnownHost, RecordingEntry, Runbook, RunbookEvent, SessionLogSummary, SSHKey, SessionInfo, Snippet,
   TransferProgress, UpdateCheck
 } from '../shared/types'
 
@@ -96,6 +96,18 @@ export interface TermiteAPI {
   ai: {
     run(req: AIRequest, sessionId?: string): Promise<AIResponse>
     test(): Promise<AIResponse>
+  }
+  /** Terminal session recordings — captured, rendered and stored locally only. */
+  recordings: {
+    start(sessionId: string, cols: number, rows: number): Promise<RecordingEntry>
+    stop(recId: string): Promise<RecordingEntry>
+    list(): Promise<RecordingEntry[]>
+    /** asciinema cast v2 text, replayed by the renderer to produce the video */
+    readCast(recId: string): Promise<string>
+    saveVideo(recId: string, data: Uint8Array, ext: 'mp4' | 'webm'): Promise<RecordingEntry>
+    delete(recId: string): Promise<void>
+    reveal(recId: string): Promise<void>
+    play(recId: string): Promise<void>
   }
   windowFx: {
     capabilities(): Promise<{ material: boolean; platform: string }>
@@ -222,6 +234,16 @@ const api: TermiteAPI = {
   ai: {
     run: (req, sessionId) => ipcRenderer.invoke('ai:run', req, sessionId),
     test: () => ipcRenderer.invoke('ai:test')
+  },
+  recordings: {
+    start: (sessionId, cols, rows) => ipcRenderer.invoke('recordings:start', sessionId, cols, rows),
+    stop: (recId) => ipcRenderer.invoke('recordings:stop', recId),
+    list: () => ipcRenderer.invoke('recordings:list'),
+    readCast: (recId) => ipcRenderer.invoke('recordings:read-cast', recId),
+    saveVideo: (recId, data, ext) => ipcRenderer.invoke('recordings:save-video', recId, data, ext),
+    delete: (recId) => ipcRenderer.invoke('recordings:delete', recId),
+    reveal: (recId) => ipcRenderer.invoke('recordings:reveal', recId),
+    play: (recId) => ipcRenderer.invoke('recordings:play', recId)
   },
   windowFx: {
     capabilities: () => ipcRenderer.invoke('window:capabilities'),

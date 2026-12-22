@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.13.0 - 2026-12-23
+
+### Session recording — press Record, get a video
+- A **Record** button on every terminal tab captures the session and, on Stop,
+  automatically renders it to a video file — MP4/H.264 where the platform allows
+  (plays inline in Slack, Teams and browsers), WebM otherwise. No ffmpeg, no
+  external tools: the capture is replayed through an offscreen terminal and
+  encoded in-app. A pulsing REC badge makes an armed tab unmistakable, and a
+  progress bar tracks the render, with one-click reveal-in-folder when it lands.
+- Idle time is compressed while rendering (any silence longer than 2 seconds is
+  capped at 2), so an hour of mostly-quiet work renders as a short, watchable
+  clip. Verified against a live SSH session end to end.
+- A new **Recordings** tab under Audit log lists every capture: play, re-render
+  at 1×/2×/4×, reveal in folder, delete. A session or app closing mid-recording
+  finalises the capture cleanly; render it later from the list.
+- Privacy, stated plainly in the UI: recordings are stored only on this machine
+  and never uploaded — and anything visible on screen while recording, secrets
+  included, ends up in the video.
+
 ## 0.12.1 - 2026-12-23
 
 ### Added

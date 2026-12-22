@@ -159,6 +159,15 @@ export const IconPlay = ({ size }: IconProps): JSX.Element =>
 export const IconStop = ({ size }: IconProps): JSX.Element =>
   svg(<rect x="5" y="5" width="14" height="14" rx="2" />, size)
 
+export const IconRecord = ({ size }: IconProps): JSX.Element =>
+  svg(
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none" />
+    </>,
+    size
+  )
+
 export const IconRefresh = ({ size }: IconProps): JSX.Element =>
   svg(
     <>

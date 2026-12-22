@@ -8,6 +8,7 @@ import { HistoryStore } from './history'
 import { Store } from './store'
 import { SSHManager } from './ssh/SSHManager'
 import { ActivityStore } from './activityStore'
+import { RecordingManager } from './recordings'
 import {
   localList, sftpChmod, sftpDelete, sftpDownload, sftpDownloadDir, sftpList,
   sftpMkdir, sftpRealpath, sftpRename, sftpUpload, sftpUploadDir
@@ -21,6 +22,7 @@ export function registerIpc(
   store: Store,
   ssh: SSHManager,
   activity: ActivityStore,
+  recordings: RecordingManager,
   getWindow: () => BrowserWindow | null
 ): { getUpdateActivity: () => UpdateActivity; flushHistory: () => void } {
   const send = (channel: string, ...args: unknown[]): void => {
@@ -338,6 +340,31 @@ export function registerIpc(
     history.clear()
     activity.audit('history.clear', undefined, undefined, 'info')
   })
+
+  // ---- session recordings (local only — captured, rendered and stored on this machine) ----
+  ipcMain.handle('recordings:start', (_e, sessionId: string, cols: number, rows: number) => {
+    const entry = recordings.start(sessionId, Math.max(2, Math.floor(cols) || 80), Math.max(2, Math.floor(rows) || 24))
+    activity.audit('recording.start', entry.hostLabel, `recording ${entry.id}`, 'ok')
+    return entry
+  })
+  ipcMain.handle('recordings:stop', (_e, recId: string) => {
+    const entry = recordings.stop(recId)
+    activity.audit('recording.stop', entry.hostLabel, `${entry.bytes.toLocaleString()} bytes captured`, 'ok')
+    return entry
+  })
+  ipcMain.handle('recordings:list', () => recordings.list())
+  ipcMain.handle('recordings:read-cast', (_e, recId: string) => recordings.readCast(recId))
+  ipcMain.handle('recordings:save-video', (_e, recId: string, data: Uint8Array, ext: string) => {
+    const entry = recordings.saveVideo(recId, data, ext)
+    activity.audit('recording.render', entry.hostLabel, entry.videoFile, 'ok')
+    return entry
+  })
+  ipcMain.handle('recordings:delete', (_e, recId: string) => {
+    recordings.delete(recId)
+    activity.audit('recording.delete', recId, undefined, 'info')
+  })
+  ipcMain.handle('recordings:reveal', (_e, recId: string) => recordings.reveal(recId))
+  ipcMain.handle('recordings:play', (_e, recId: string) => recordings.play(recId))
 
   // ---- AI ----
   ipcMain.handle('ai:run', async (_e, req: AIRequest, sessionId?: string) => {

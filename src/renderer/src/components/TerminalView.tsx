@@ -6,8 +6,10 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { useApp, type Tab, type TermPane } from '../state'
 import { getTerminalTheme } from '../themes'
-import { IconCopy, IconExternalLink, IconPaste, IconSearch, IconSparkle, IconUsers, IconX } from '../icons'
+import { IconCopy, IconExternalLink, IconFolder, IconPaste, IconRecord, IconSearch, IconSparkle, IconStop, IconUsers, IconX } from '../icons'
 import ShareSessionModal from './ShareSessionModal'
+import { isRenderBusy, renderRecordingToVideo } from '../recording/renderCast'
+import type { RecordingEntry } from '../../../shared/types'
 
 /**
  * Lines that very likely mark a failed command. Deliberately tight: the chip
@@ -104,6 +106,12 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
   /** a freshly rendered error line the AI can explain, with its surrounding output */
   const [errorHint, setErrorHint] = useState<{ line: string; context: string } | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
+  // ---- session recording → local video ----
+  const [recordingId, setRecordingId] = useState<string | null>(null)
+  const recordingRef = useRef<string | null>(null)
+  recordingRef.current = recordingId
+  const [renderState, setRenderState] = useState<null | { progress: number } | { done: RecordingEntry }>(null)
+  const renderAbortRef = useRef<AbortController | null>(null)
   /** error lines already explained or dismissed — the scan must not re-offer them */
   const handledErrors = useRef<Set<string>>(new Set())
   const getSelectionRef = useRef<() => string>(() => '')
@@ -116,6 +124,81 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
   const { settings, hosts, updatePane, setActivePane, closePane, broadcastTerminalInput, toast, askAI } = useApp()
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+
+  const startRecording = async (): Promise<void> => {
+    const term = termRef.current
+    const sid = pane.sessionId
+    if (!term || !sid || recordingRef.current) return
+    // Plain-language consent gate: a recording is a faithful copy of the screen.
+    const ok = confirm(
+      `Record this terminal to a video file?\n\nEverything visible on screen while recording — passwords, tokens and any other secrets included — ends up in the video.\n\nThe recording is saved only on this machine (nothing is uploaded) and listed under Audit log → Recordings.`
+    )
+    term.focus()
+    if (!ok) return
+    try {
+      const entry = await window.termite.recordings.start(sid, term.cols, term.rows)
+      setRecordingId(entry.id)
+      setRenderState(null)
+      toast(`Recording ${tab.title} — press Stop to render the video`)
+    } catch (err) {
+      toast(`Recording failed to start: ${err instanceof Error ? err.message : err}`, 'error')
+    }
+  }
+
+  /** Stop capturing and (unless another render owns the encoder) render the video. */
+  const finishRecording = async (): Promise<void> => {
+    const recId = recordingRef.current
+    if (!recId) return
+    setRecordingId(null)
+    try {
+      await window.termite.recordings.stop(recId)
+    } catch {
+      /* already finalised — e.g. the session closed and main stopped it */
+    }
+    if (isRenderBusy()) {
+      toast('Recording saved. Another video is rendering — render this one from Audit log → Recordings.', 'warn')
+      return
+    }
+    const abort = new AbortController()
+    renderAbortRef.current = abort
+    setRenderState({ progress: 0 })
+    try {
+      const s = settingsRef.current
+      const done = await renderRecordingToVideo(recId, {
+        fontFamily: s.fontFamily,
+        fontSize: s.fontSize,
+        theme: getTerminalTheme(s.terminalTheme).theme,
+        onProgress: (f) => setRenderState({ progress: f }),
+        signal: abort.signal
+      })
+      setRenderState({ done })
+    } catch (err) {
+      setRenderState(null)
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        toast('Render cancelled — the capture is kept under Audit log → Recordings.', 'warn')
+      } else {
+        toast(`Video render failed: ${err instanceof Error ? err.message : err}`, 'error')
+      }
+    }
+  }
+
+  // The session dropping (or ending cleanly) while armed must finalise the
+  // recording rather than leave it open — main has already closed the cast
+  // file; this picks it up and renders what was captured.
+  useEffect(() => {
+    if (recordingId && pane.status !== 'connected') void finishRecording()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pane.status])
+
+  // Closing the pane mid-recording finalises the capture without rendering;
+  // the cast stays renderable from Audit log → Recordings.
+  useEffect(
+    () => () => {
+      const recId = recordingRef.current
+      if (recId) void window.termite.recordings.stop(recId)
+    },
+    []
+  )
 
   // create terminal + connect once
   useEffect(() => {
@@ -783,6 +866,28 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           >
             <IconUsers size={13} /> Share
           </button>
+          <button
+            className={`terminal-action ${recordingId ? 'rec-live' : ''}`}
+            title={
+              recordingId
+                ? 'Stop recording and render the video'
+                : pane.sessionId
+                  ? 'Record this terminal to a local video file'
+                  : 'Connect first to record'
+            }
+            disabled={!pane.sessionId && !recordingId}
+            onClick={() => (recordingId ? void finishRecording() : void startRecording())}
+          >
+            {recordingId ? (
+              <>
+                <IconStop size={13} /> Stop
+              </>
+            ) : (
+              <>
+                <IconRecord size={13} /> Record
+              </>
+            )}
+          </button>
           {settings.aiEnabled && (
             <button
               className="terminal-action"
@@ -803,6 +908,50 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
               <IconSparkle size={13} /> Explain
             </button>
           )}
+        </div>
+      )}
+      {recordingId && (
+        <div className="rec-indicator" title="This terminal is being recorded — everything on screen ends up in the video">
+          <span className="rec-dot" aria-hidden /> REC
+        </div>
+      )}
+      {renderState && 'progress' in renderState && (
+        <div className="auth-handoff rec-render">
+          <div className="auth-handoff-copy">
+            <strong>Rendering video… {Math.round(renderState.progress * 100)}%</strong>
+            <span>Replaying the capture (idle time compressed) while it encodes.</span>
+          </div>
+          <div className="rec-progress" aria-hidden>
+            <div className="rec-progress-fill" style={{ width: `${Math.round(renderState.progress * 100)}%` }} />
+          </div>
+          <button className="btn" onMouseDown={(e) => e.preventDefault()} onClick={() => renderAbortRef.current?.abort()}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {renderState && 'done' in renderState && (
+        <div className="auth-handoff rec-render">
+          <div className="auth-handoff-copy">
+            <strong>Recording saved{renderState.done.videoFile?.endsWith('.mp4') ? ' (MP4)' : ''}</strong>
+            <span>Stored locally — it was never uploaded anywhere.</span>
+          </div>
+          <button
+            className="btn primary"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void window.termite.recordings.reveal(renderState.done.id)}
+          >
+            <IconFolder size={14} /> Reveal in folder
+          </button>
+          <button
+            className="btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void window.termite.recordings.play(renderState.done.id)}
+          >
+            Play
+          </button>
+          <button className="icon-btn" title="Dismiss" onClick={() => setRenderState(null)}>
+            <IconX size={13} />
+          </button>
         </div>
       )}
       {active && errorHint && settings.aiEnabled && !authUrl && (

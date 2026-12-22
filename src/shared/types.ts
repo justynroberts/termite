@@ -156,6 +156,25 @@ export interface SessionLogSummary {
   bytes: number
 }
 
+/**
+ * One terminal session recording. The cast file (asciinema v2 events) is the
+ * captured source; the video is rendered from it on demand and sits next to it.
+ * Everything lives in a local recordings directory — nothing is ever uploaded.
+ */
+export interface RecordingEntry {
+  id: string
+  hostLabel: string
+  startedAt: number
+  endedAt?: number
+  /** terminal size when the recording started */
+  cols: number
+  rows: number
+  /** bytes of captured PTY output */
+  bytes: number
+  /** file name of the rendered video inside the recordings dir, once rendered */
+  videoFile?: string
+}
+
 export interface AuditEvent {
   id: string
   at: number

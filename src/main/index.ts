@@ -5,6 +5,7 @@ import { Store } from './store'
 import { SSHManager } from './ssh/SSHManager'
 import { registerIpc } from './ipc'
 import { ActivityStore } from './activityStore'
+import { RecordingManager } from './recordings'
 import { setupUpdates } from './updater'
 
 let mainWindow: BrowserWindow | null = null
@@ -12,6 +13,7 @@ let splashWindow: BrowserWindow | null = null
 let store: Store
 let ssh: SSHManager
 let activity: ActivityStore
+let recordings: RecordingManager
 let flushHistoryRef: (() => void) | null = null
 
 // Last-resort guard: an SSH client juggles many sockets, and a single stray
@@ -139,7 +141,8 @@ app.whenReady().then(() => {
   store = new Store()
   activity = new ActivityStore()
   ssh = new SSHManager(store, activity)
-  const { getUpdateActivity, flushHistory } = registerIpc(store, ssh, activity, () => mainWindow)
+  recordings = new RecordingManager(store, ssh)
+  const { getUpdateActivity, flushHistory } = registerIpc(store, ssh, activity, recordings, () => mainWindow)
   flushHistoryRef = flushHistory
 
   // clipboard lives in the main process — bulletproof on every platform.
@@ -217,6 +220,9 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => {
+  // recordings first: ssh.shutdown() tears the channels down, and the cast
+  // files must be finalised rather than left open mid-event
+  recordings?.shutdown()
   ssh?.shutdown()
   activity?.flush()
   flushHistoryRef?.()
@@ -224,6 +230,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  recordings?.shutdown()
   ssh?.shutdown()
   // transcripts are buffered now, so the tail would be lost on a hard exit
   activity?.flush()

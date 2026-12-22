@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type JSX } from 'react'
-import type { AuditEvent, SessionLogSummary } from '../../../shared/types'
-import { IconCopy, IconRefresh, IconSearch, IconX } from '../icons'
+import type { AuditEvent, RecordingEntry, SessionLogSummary } from '../../../shared/types'
+import { IconCopy, IconFolder, IconPlay, IconRefresh, IconSearch, IconTrash, IconX } from '../icons'
 import { useApp } from '../state'
+import { getTerminalTheme } from '../themes'
+import { isRenderBusy, renderRecordingToVideo } from '../recording/renderCast'
 
 /**
  * Collapse a raw PTY stream into readable text. Transcripts are recorded as
@@ -34,6 +36,13 @@ function cleanTranscript(raw: string): string {
   return lines.join('\n').replace(/\n{4,}/g, '\n\n\n').trim()
 }
 
+function fmtDuration(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000))
+  const m = Math.floor(s / 60)
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`
+  return m ? `${m}m ${s % 60}s` : `${s}s`
+}
+
 export default function AuditPanel(): JSX.Element {
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [query, setQuery] = useState('')
@@ -41,12 +50,15 @@ export default function AuditPanel(): JSX.Element {
   const [selected, setSelected] = useState<AuditEvent | null>(null)
   // The event log records that a session happened; the transcript records what
   // was typed in it. Both are already captured — only the events were shown.
-  const [tab, setTab] = useState<'events' | 'sessions'>('events')
+  const [tab, setTab] = useState<'events' | 'sessions' | 'recordings'>('events')
   const [sessions, setSessions] = useState<SessionLogSummary[]>([])
   const [openSession, setOpenSession] = useState<SessionLogSummary | null>(null)
   const [transcript, setTranscript] = useState<string>('')
   const [transcriptLoading, setTranscriptLoading] = useState(false)
-  const { toast, setAiSubject } = useApp()
+  const [recordings, setRecordings] = useState<RecordingEntry[]>([])
+  const [renderProgress, setRenderProgress] = useState<{ id: string; value: number } | null>(null)
+  const [speeds, setSpeeds] = useState<Record<string, number>>({})
+  const { toast, setAiSubject, settings } = useApp()
 
   // Escape closes the detail view, matching every other panel in the app.
   useEffect(() => {
@@ -70,13 +82,50 @@ export default function AuditPanel(): JSX.Element {
     try { setSessions(await window.termite.activity.sessions(search)) } finally { setLoading(false) }
   }, [query])
 
+  const loadRecordings = useCallback(async (): Promise<void> => {
+    setLoading(true)
+    try { setRecordings(await window.termite.recordings.list()) } finally { setLoading(false) }
+  }, [])
+
   useEffect(() => {
     const timer = setTimeout(() => {
       if (tab === 'events') void load(query)
-      else void loadSessions(query)
+      else if (tab === 'sessions') void loadSessions(query)
+      else void loadRecordings()
     }, 180)
     return () => clearTimeout(timer)
-  }, [query, tab, load, loadSessions])
+  }, [query, tab, load, loadSessions, loadRecordings])
+
+  /** Render (or re-render) a recording's video at the row's chosen speed. */
+  const renderVideo = async (entry: RecordingEntry): Promise<void> => {
+    if (isRenderBusy()) {
+      toast('Another video is already rendering — one at a time.', 'warn')
+      return
+    }
+    setRenderProgress({ id: entry.id, value: 0 })
+    try {
+      await renderRecordingToVideo(entry.id, {
+        speed: speeds[entry.id] ?? 1,
+        fontFamily: settings.fontFamily,
+        fontSize: settings.fontSize,
+        theme: getTerminalTheme(settings.terminalTheme).theme,
+        onProgress: (f) => setRenderProgress({ id: entry.id, value: f })
+      })
+      toast('Video rendered')
+      await loadRecordings()
+    } catch (err) {
+      toast(`Render failed: ${err instanceof Error ? err.message : err}`, 'error')
+    } finally {
+      setRenderProgress(null)
+    }
+  }
+
+  const deleteRecording = async (entry: RecordingEntry): Promise<void> => {
+    if (!confirm(`Delete this recording of ${entry.hostLabel}?\n\nThe capture and its video are removed from disk. This cannot be undone.`)) return
+    await window.termite.recordings.delete(entry.id)
+    toast('Recording deleted')
+    await loadRecordings()
+  }
 
   const showSession = async (item: SessionLogSummary): Promise<void> => {
     setSelected(null)
@@ -120,9 +169,13 @@ export default function AuditPanel(): JSX.Element {
       <div className="audit-heading">
         <div>
           <h1>Audit log</h1>
-          <p>Who did what, where, and when. Events are retained locally for 30 days.</p>
+          <p>
+            {tab === 'recordings'
+              ? 'Videos of recorded terminal sessions. Stored only on this machine, never uploaded — anything that was on screen while recording, secrets included, is in the video.'
+              : 'Who did what, where, and when. Events are retained locally for 30 days.'}
+          </p>
         </div>
-        <button className="btn" onClick={() => void (tab === 'events' ? load() : loadSessions())}>
+        <button className="btn" onClick={() => void (tab === 'events' ? load() : tab === 'sessions' ? loadSessions() : loadRecordings())}>
           <IconRefresh size={14} /> Refresh
         </button>
       </div>
@@ -133,13 +186,92 @@ export default function AuditPanel(): JSX.Element {
         <button className={`audit-tab ${tab === 'sessions' ? 'on' : ''}`} onClick={() => { setTab('sessions'); setSelected(null) }}>
           Session transcripts
         </button>
+        <button className={`audit-tab ${tab === 'recordings' ? 'on' : ''}`} onClick={() => { setTab('recordings'); setSelected(null); setOpenSession(null) }}>
+          Recordings
+        </button>
       </div>
       <label className="audit-search">
         <IconSearch size={15} />
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'events' ? 'Search actor, action, host, command…' : 'Search host or transcript contents…'} />
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={
+            tab === 'events'
+              ? 'Search actor, action, host, command…'
+              : tab === 'sessions'
+                ? 'Search host or transcript contents…'
+                : 'Search host…'
+          }
+        />
       </label>
       <div className="audit-body">
-      {tab === 'sessions' ? (
+      {tab === 'recordings' ? (
+        <div className="audit-table-wrap">
+          <table className="audit-table">
+            <thead><tr><th>Host</th><th>Started</th><th>Duration</th><th>Captured</th><th>Video</th><th>Actions</th></tr></thead>
+            <tbody>
+              {recordings
+                .filter((r) => !query.trim() || r.hostLabel.toLowerCase().includes(query.trim().toLowerCase()))
+                .map((r) => {
+                  const live = !r.endedAt
+                  const rendering = renderProgress?.id === r.id
+                  return (
+                    <tr key={r.id} className="audit-row">
+                      <td>{r.hostLabel}</td>
+                      <td className="audit-when">{new Date(r.startedAt).toLocaleString()}</td>
+                      <td className="audit-when">{live ? 'recording…' : fmtDuration((r.endedAt ?? r.startedAt) - r.startedAt)}</td>
+                      <td>{r.bytes.toLocaleString()} bytes</td>
+                      <td>{r.videoFile ? r.videoFile.split('.').pop()?.toUpperCase() : '—'}</td>
+                      <td>
+                        <div className="rec-actions">
+                        {rendering ? (
+                          <span className="hint">Rendering… {Math.round((renderProgress?.value ?? 0) * 100)}%</span>
+                        ) : live ? (
+                          <span className="hint">Stop it from the terminal tab</span>
+                        ) : (
+                          <>
+                            <button
+                              className="icon-btn"
+                              title={r.videoFile ? 'Play the video' : 'No video yet — render it first'}
+                              disabled={!r.videoFile}
+                              onClick={() => void window.termite.recordings.play(r.id).catch((err: Error) => toast(err.message, 'error'))}
+                            >
+                              <IconPlay size={14} />
+                            </button>
+                            <select
+                              className="rec-speed"
+                              title="Playback speed for the rendered video"
+                              value={speeds[r.id] ?? 1}
+                              onChange={(e) => setSpeeds((prev) => ({ ...prev, [r.id]: Number(e.target.value) }))}
+                            >
+                              <option value={1}>1×</option>
+                              <option value={2}>2×</option>
+                              <option value={4}>4×</option>
+                            </select>
+                            <button className="btn" onClick={() => void renderVideo(r)}>
+                              {r.videoFile ? 'Re-render' : 'Render'}
+                            </button>
+                            <button className="icon-btn" title="Reveal in folder" onClick={() => void window.termite.recordings.reveal(r.id)}>
+                              <IconFolder size={14} />
+                            </button>
+                            <button className="icon-btn" title="Delete recording" onClick={() => void deleteRecording(r)}>
+                              <IconTrash size={14} />
+                            </button>
+                          </>
+                        )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              {!loading && recordings.length === 0 && (
+                <tr><td colSpan={6} className="audit-empty">No recordings yet. Press Record in a terminal tab to make one.</td></tr>
+              )}
+            </tbody>
+          </table>
+          {loading && <div className="audit-loading">Loading recordings…</div>}
+        </div>
+      ) : tab === 'sessions' ? (
         <div className="audit-table-wrap">
           <table className="audit-table">
             <thead><tr><th>Host</th><th>Started</th><th>Ended</th><th>Recorded</th></tr></thead>
