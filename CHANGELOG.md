@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1 - 2026-12-22
+
+- The store (hosts, keys, pins, settings) is snapshotted automatically the first time a
+  new version runs, before anything reads or migrates it — the five newest snapshots are
+  kept in `store-backups` next to the store, so no upgrade can silently lose your data.
+- Fixed the Windows release build in CI: electron-builder no longer rebuilds native
+  modules (`npmRebuild: false`) — the optional `cpu-features` accelerator doesn't compile
+  against Electron 45 and was failing the whole publish, which left the auto-update feed
+  without a manifest. ssh2 runs on its pure-JS paths, as local builds already did.
+
 ## 0.10.0 - 2026-12-21
 
 Reliability and security overhaul: Termite now survives flaky networks, laptop sleep, and

@@ -1,6 +1,6 @@
 {
   "name": "termite",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Termite \u2014 a modern, AI-first SSH client for Mac and Windows",
   "main": "out/main/index.js",
   "author": "Justyn Roberts <justyn@fintonlabs.com>",
@@ -72,6 +72,7 @@
     ],
     "asar": true,
     "compression": "normal",
+    "npmRebuild": false,
     "win": {
       "target": [
         {

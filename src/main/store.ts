@@ -1,5 +1,5 @@
 import { app, safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { AppSettings, Host, KnownHost, PortForward, Runbook, SSHKey, Snippet } from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/types'
@@ -58,8 +58,39 @@ export class Store {
     const dir = app.getPath('userData')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     this.file = join(dir, 'termite-store.json')
+    this.backupOnUpgrade(dir)
     this.data = this.load()
     this.seedSampleRunbooks()
+  }
+
+  /**
+   * Snapshot the store the first time a new app version runs, before anything
+   * reads or migrates it. The store holds every host, key, pin and setting, so
+   * an upgrade that mangles it must stay recoverable. Secrets inside remain
+   * OS-keychain-encrypted, so a snapshot is no more sensitive than the store
+   * itself. The five newest snapshots are kept in userData/store-backups.
+   */
+  private backupOnUpgrade(dir: string): void {
+    try {
+      const marker = join(dir, '.store-version')
+      const current = app.getVersion()
+      const last = existsSync(marker) ? readFileSync(marker, 'utf8').trim() : ''
+      if (last === current) return
+      if (existsSync(this.file)) {
+        const backups = join(dir, 'store-backups')
+        if (!existsSync(backups)) mkdirSync(backups, { recursive: true })
+        copyFileSync(this.file, join(backups, `termite-store-${last || 'pre-backup'}-${Date.now()}.json`))
+        const snapshots = readdirSync(backups)
+          .filter((f) => f.startsWith('termite-store-') && f.endsWith('.json'))
+          .map((f) => ({ f, mtime: statSync(join(backups, f)).mtimeMs }))
+          .sort((a, b) => b.mtime - a.mtime)
+        for (const { f } of snapshots.slice(5)) unlinkSync(join(backups, f))
+      }
+      writeFileSync(marker, current, 'utf8')
+    } catch (err) {
+      // a failed backup must never stop the app from starting
+      console.error('store backup failed', err)
+    }
   }
 
   /** One-time starter runbooks — safe maintenance/diagnostic templates (no hosts assigned). */
