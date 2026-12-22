@@ -19,6 +19,17 @@
   and never uploaded — and anything visible on screen while recording, secrets
   included, ends up in the video.
 
+### Theme review fixes
+- Opening Settings or the Audit log no longer resets your terminals. The tab
+  workspace previously unmounted behind those views, which silently started a
+  fresh SSH session per pane (scrollback lost) and left the old shell running
+  abandoned on the server. Terminals now stay live — scrollback, session and
+  all — while you browse Settings, which also means an in-progress recording
+  survives a Settings visit.
+- Light theme: the AI drawer's frosted surface muddied over dark terminals,
+  dropping its text below readable contrast. The drawer is now near-opaque in
+  both themes, like modals already were. All ten terminal themes were verified
+  live for seams and contrast as part of the same review.
 ## 0.12.1 - 2026-12-23
 
 ### Added

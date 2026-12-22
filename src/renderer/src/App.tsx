@@ -63,6 +63,7 @@ export default function App(): JSX.Element {
   }
   const toggleSidebar = (): void => setSidebarHidden(!settingsRef.current.sidebarHidden)
   const modLabel = window.termite.platform === 'darwin' ? 'Cmd' : 'Ctrl'
+  const workspaceHidden = view === 'settings' || view === 'audit'
 
   const toggleZen = (): void => {
     setZen((z) => {
@@ -212,15 +213,15 @@ export default function App(): JSX.Element {
       )}
 
       <div className="main">
-        {view === 'settings' ? (
-          <SettingsPanel />
-        ) : view === 'audit' ? (
-          <AuditPanel />
-        ) : (
-          <>
+        {view === 'settings' && <SettingsPanel />}
+        {view === 'audit' && <AuditPanel />}
+        {/* The tab workspace must stay mounted beneath settings/audit:
+            unmounting it disposes every xterm and forces a fresh SSH
+            session per pane while the old one leaks in the main process. */}
+        <>
             {tabs.length > 0 && (
               <div
-                className="tab-strip"
+                className={`tab-strip${workspaceHidden ? ' workspace-hidden' : ''}`}
                 // never let toolbar clicks steal keyboard focus from the terminal
                 onMouseDown={(e) => {
                   if ((e.target as HTMLElement).closest('button')) e.preventDefault()
@@ -294,7 +295,7 @@ export default function App(): JSX.Element {
                 )}
               </div>
             )}
-            <div className="content">
+            <div className={`content${workspaceHidden ? ' workspace-hidden' : ''}`}>
               {tabs.length === 0 && (
                 <div className="empty-state" style={{ position: 'absolute', inset: 0 }}>
                   <TermiteLogo size={52} />
@@ -362,8 +363,7 @@ export default function App(): JSX.Element {
                 </div>
               )}
             </div>
-          </>
-        )}
+        </>
       </div>
 
       {aiOpen && settings.aiEnabled && <AIDrawer />}

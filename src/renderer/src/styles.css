@@ -1383,3 +1383,14 @@ code.inline { font-family: var(--font-mono); background: var(--bg-0); padding: 1
   width: 58px;
   flex: 0 0 auto;
 }
+
+/* The tab workspace stays in the DOM while settings/audit are shown, so live
+   terminals keep their sessions and scrollback. !important because .tab-strip
+   and .content set their own display values. */
+.workspace-hidden { display: none !important; }
+
+/* Glass surfaces mix with whatever sits behind them; over a dark terminal the
+   74%-white light drawer muddied to ~3.6:1 for small text. Keep the drawer
+   nearly opaque, like the modal already is. */
+:root[data-glass='true'] .ai-drawer { background: rgba(19, 26, 35, 0.9); }
+:root[data-glass='true'][data-theme='light'] .ai-drawer { background: rgba(255, 255, 255, 0.95); }
