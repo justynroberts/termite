@@ -2,7 +2,7 @@ import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { homedir } from 'os'
 import { readFileSync } from 'fs'
 import { v4 as uuid } from 'uuid'
-import type { AIRequest, AppSettings, Host, PortForward, Runbook, SSHKey, Snippet } from '../shared/types'
+import type { AIRequest, AppSettings, Host, PortForward, Runbook, SSHKey, Snippet, TmuxInfo } from '../shared/types'
 import { RunbookRunner } from './runbooks'
 import { HistoryStore } from './history'
 import { Store } from './store'
@@ -135,8 +135,52 @@ export function registerIpc(
   })
 
   // ---- ssh shell ----
-  ipcMain.handle('ssh:connect', async (_e, hostId: string, cols: number, rows: number) => {
+  const TMUX_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
+  ipcMain.handle('ssh:connect', async (_e, hostId: string, cols: number, rows: number, tmux?: string) => {
+    if (tmux !== undefined) {
+      // The command is assembled HERE from a strictly validated name — the
+      // renderer never gets to run an arbitrary string in the PTY slot.
+      if (typeof tmux !== 'string' || !TMUX_NAME_RE.test(tmux)) throw new Error('Invalid tmux session name')
+      const host = store.getHostRaw(hostId)
+      activity.audit('session.share', host?.label ?? hostId, `tmux session "${tmux}"`, 'ok')
+      // Dedicated socket (-L termite) with a pinned TMUX_TMPDIR: shell setups
+      // that wrap tmux (z4h and friends) point interactive shells at private
+      // sockets, which would leave the probe, the attach and the join command
+      // each talking to a different tmux server. Pinning both makes every
+      // participant meet on the same server — and keeps the user's personal
+      // tmux sessions out of the share listing.
+      // The @termite marker lets the probe list only sessions this feature
+      // created: shells that auto-spawn their own tmux sessions (z4h's
+      // integrated mode) would otherwise litter the attach list with
+      // lookalike sessions that aren't shared with anyone.
+      const sessionId = await ssh.openShell(
+        hostId, cols, rows,
+        `env TMUX_TMPDIR=/tmp tmux -L termite new-session -A -s ${tmux}`
+      )
+      // Tag it once the session exists; a separate exec because a command
+      // sequence after `new-session -A` does not reliably run while attached.
+      ssh.exec(sessionId, `env TMUX_TMPDIR=/tmp tmux -L termite set-option -t ${tmux} @termite 1`).catch(() => undefined)
+      return sessionId
+    }
     return ssh.openShell(hostId, cols, rows)
+  })
+  // Probe tmux over the tab's existing connection: availability + shared sessions.
+  ipcMain.handle('ssh:tmux-info', async (_e, sessionId: string): Promise<TmuxInfo> => {
+    // ':' separator, never TAB: tmux ≥3.4 sanitizes control characters in
+    // command output to '_', which silently corrupts tab-separated fields —
+    // and ':' cannot appear in a session name tmux accepts.
+    const probe =
+      'command -v tmux >/dev/null 2>&1 && tmux -V && env TMUX_TMPDIR=/tmp tmux -L termite list-sessions -F "#{session_name}:#{session_attached}:#{@termite}" 2>/dev/null; exit 0'
+    const { stdout } = await ssh.exec(sessionId, probe)
+    const lines = stdout.split('\n').map((l) => l.trim()).filter(Boolean)
+    if (!lines.length || !/^tmux /.test(lines[0])) return { available: false, sessions: [] }
+    const sessions = lines.slice(1).flatMap((line) => {
+      const [name, attached, marker] = line.split(':')
+      if (!name || !TMUX_NAME_RE.test(name)) return [] // unshareable name — hide it
+      if (marker !== '1') return [] // not created by Termite — not a shared session
+      return [{ name, attachedClients: Number(attached) || 0 }]
+    })
+    return { available: true, version: lines[0].replace(/^tmux\s*/, ''), sessions }
   })
   ipcMain.on('ssh:write', (_e, sessionId: string, data: string) => ssh.write(sessionId, data))
   ipcMain.on('ssh:resize', (_e, sessionId: string, cols: number, rows: number) => ssh.resize(sessionId, cols, rows))

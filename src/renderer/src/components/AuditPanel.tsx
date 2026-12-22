@@ -3,6 +3,37 @@ import type { AuditEvent, SessionLogSummary } from '../../../shared/types'
 import { IconCopy, IconRefresh, IconSearch, IconX } from '../icons'
 import { useApp } from '../state'
 
+/**
+ * Collapse a raw PTY stream into readable text. Transcripts are recorded as
+ * the bytes that crossed the wire, so they are full of colour codes, prompt
+ * redraws and title updates — this strips ANSI/OSC sequences, applies
+ * carriage-return overwrites (progress bars) and backspaces, and drops the
+ * rest of the control noise, leaving roughly what was on screen.
+ */
+function cleanTranscript(raw: string): string {
+  const stripped = raw
+    // OSC — window titles, hyperlinks: ESC ] … (BEL | ESC \)
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
+    // CSI — colours, cursor movement: ESC [ params final
+    .replace(/\x1b\[[0-9;?:<=>]*[ -/]*[@-~]/g, '')
+    // charset selection and other two-character escapes
+    .replace(/\x1b[()#%][0-9A-Za-z]/g, '')
+    .replace(/\x1b[@-_=><]/g, '')
+  const lines = stripped.split('\n').map((rawLine) => {
+    let line = rawLine
+    // backspace erases the character before it
+    while (/[^\x08]\x08/.test(line)) line = line.replace(/[^\x08]\x08/g, '')
+    // carriage return rewrites the line from column 0 (spinners, progress bars):
+    // later text overwrites earlier text, longer remainders survive
+    let acc = ''
+    for (const part of line.split('\r')) {
+      acc = part + (part.length < acc.length ? acc.slice(part.length) : '')
+    }
+    return acc.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trimEnd()
+  })
+  return lines.join('\n').replace(/\n{4,}/g, '\n\n\n').trim()
+}
+
 export default function AuditPanel(): JSX.Element {
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [query, setQuery] = useState('')
@@ -51,7 +82,7 @@ export default function AuditPanel(): JSX.Element {
     setSelected(null)
     setOpenSession(item)
     setTranscriptLoading(true)
-    try { setTranscript(await window.termite.activity.session(item.id)) } finally { setTranscriptLoading(false) }
+    try { setTranscript(cleanTranscript(await window.termite.activity.session(item.id))) } finally { setTranscriptLoading(false) }
   }
 
   // Offer the open transcript, or the open event, to the AI drawer. Withdrawn

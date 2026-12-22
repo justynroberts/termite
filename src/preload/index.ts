@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
-  AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, ForwardStateEvent, HistoryEntry, Host,
+  AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, ForwardStateEvent, HistoryEntry, Host, TmuxInfo,
   PortForward, KnownHost, Runbook, RunbookEvent, SessionLogSummary, SSHKey, SessionInfo, Snippet,
   TransferProgress, UpdateCheck
 } from '../shared/types'
@@ -35,7 +35,8 @@ export interface TermiteAPI {
     record(event: Pick<AuditEvent, 'action' | 'target' | 'detail' | 'outcome'>): Promise<void>
   }
   ssh: {
-    connect(hostId: string, cols: number, rows: number): Promise<string>
+    connect(hostId: string, cols: number, rows: number, tmux?: string): Promise<string>
+    tmuxInfo(sessionId: string): Promise<TmuxInfo>
     write(sessionId: string, data: string): void
     resize(sessionId: string, cols: number, rows: number): void
     disconnect(sessionId: string): Promise<void>
@@ -158,7 +159,8 @@ const api: TermiteAPI = {
     record: (event) => ipcRenderer.invoke('activity:record', event)
   },
   ssh: {
-    connect: (hostId, cols, rows) => ipcRenderer.invoke('ssh:connect', hostId, cols, rows),
+    connect: (hostId, cols, rows, tmux) => ipcRenderer.invoke('ssh:connect', hostId, cols, rows, tmux),
+    tmuxInfo: (sessionId) => ipcRenderer.invoke('ssh:tmux-info', sessionId),
     write: (sessionId, data) => ipcRenderer.send('ssh:write', sessionId, data),
     resize: (sessionId, cols, rows) => ipcRenderer.send('ssh:resize', sessionId, cols, rows),
     disconnect: (sessionId) => ipcRenderer.invoke('ssh:disconnect', sessionId),

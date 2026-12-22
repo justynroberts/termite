@@ -262,7 +262,12 @@ export class SSHManager extends EventEmitter {
   // shell sessions
   // ------------------------------------------------------------------
 
-  async openShell(hostId: string, cols: number, rows: number): Promise<string> {
+  /**
+   * `command` runs that command in a PTY instead of the login shell — used for
+   * tmux shared sessions. Built only in the main process from validated parts,
+   * never passed through from the renderer verbatim.
+   */
+  async openShell(hostId: string, cols: number, rows: number, command?: string): Promise<string> {
     const host = this.store.getHostRaw(hostId)
     if (!host) throw new Error('Host not found')
     const sessionId = uuid()
@@ -270,10 +275,13 @@ export class SSHManager extends EventEmitter {
 
     try {
       const client = await this.connectClient(host)
+      const pty = { term: 'xterm-256color', cols, rows }
       const channel = await new Promise<ClientChannel>((resolve, reject) => {
-        client.shell({ term: 'xterm-256color', cols, rows }, (err, stream) =>
-          err ? reject(err) : resolve(stream)
-        )
+        if (command) {
+          client.exec(command, { pty }, (err, stream) => (err ? reject(err) : resolve(stream)))
+        } else {
+          client.shell(pty, (err, stream) => (err ? reject(err) : resolve(stream)))
+        }
       })
 
       const session: ShellSession = { sessionId, hostId, client, channel, recentOutput: [], recentBytes: 0, pendingOutput: [], subscribed: false }

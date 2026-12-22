@@ -6,7 +6,8 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { useApp, type Tab, type TermPane } from '../state'
 import { getTerminalTheme } from '../themes'
-import { IconCopy, IconExternalLink, IconPaste, IconSearch, IconSparkle, IconX } from '../icons'
+import { IconCopy, IconExternalLink, IconPaste, IconSearch, IconSparkle, IconUsers, IconX } from '../icons'
+import ShareSessionModal from './ShareSessionModal'
 
 /**
  * Lines that very likely mark a failed command. Deliberately tight: the chip
@@ -102,6 +103,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
   const [authUrl, setAuthUrl] = useState('')
   /** a freshly rendered error line the AI can explain, with its surrounding output */
   const [errorHint, setErrorHint] = useState<{ line: string; context: string } | null>(null)
+  const [shareOpen, setShareOpen] = useState(false)
   /** error lines already explained or dismissed — the scan must not re-offer them */
   const handledErrors = useRef<Set<string>>(new Set())
   const getSelectionRef = useRef<() => string>(() => '')
@@ -399,7 +401,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       setOverlay(isReconnect ? { kind: 'reconnecting', detail: `attempt ${Math.max(retries, 1)} of ${RECONNECT_MAX}` } : null)
       updatePane(tab.id, pane.paneId, { status: 'connecting' })
       window.termite.ssh
-        .connect(tab.hostId, term.cols, term.rows)
+        .connect(tab.hostId, term.cols, term.rows, tab.tmuxSession)
         .then((sessionId) => {
           if (disposed) {
             window.termite.ssh.disconnect(sessionId)
@@ -769,6 +771,18 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           <button className="terminal-action" title="Find in terminal (Ctrl+F)" onClick={() => searchRef.current()}>
             <IconSearch size={13} /> Find
           </button>
+          <button
+            className="terminal-action"
+            title={
+              pane.sessionId
+                ? 'Share this host via a tmux session others can attach to'
+                : 'Connect first to share'
+            }
+            disabled={!pane.sessionId}
+            onClick={() => setShareOpen(true)}
+          >
+            <IconUsers size={13} /> Share
+          </button>
           {settings.aiEnabled && (
             <button
               className="terminal-action"
@@ -877,6 +891,12 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           <IconX size={12} />
         </button>
       )}
+      {shareOpen && (() => {
+        const host = hosts.find((h) => h.id === tab.hostId)
+        return host ? (
+          <ShareSessionModal host={host} sessionId={pane.sessionId} onClose={() => setShareOpen(false)} />
+        ) : null
+      })()}
     </div>
   )
 }

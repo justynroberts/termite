@@ -75,6 +75,8 @@ export interface Tab {
   status: SessionInfo['status']
   /** terminal tabs: columns of stacked panes */
   columns?: TermPane[][]
+  /** terminal tabs: attach to this tmux session on the host (shared sessions) */
+  tmuxSession?: string
   /** runbook tabs */
   runId?: string
 }
@@ -133,7 +135,7 @@ interface AppState {
   refreshSnippets(): Promise<void>
   refreshForwards(): Promise<void>
   saveSettings(s: AppSettings): Promise<void>
-  openTerminal(host: Host): void
+  openTerminal(host: Host, tmuxSession?: string): void
   duplicateTerminal(tabId: string): void
   broadcastTabs: Set<string>
   toggleBroadcast(tabId: string): void
@@ -172,6 +174,7 @@ interface SavedWorkspaceTab {
   hostId: string
   title: string
   columns: number[]
+  tmux?: string
 }
 
 function newPane(): TermPane {
@@ -251,7 +254,8 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
         const columns = (item.columns.length ? item.columns : [1]).slice(0, MAX_COLS).map((count) =>
           Array.from({ length: Math.max(1, Math.min(MAX_ROWS, count)) }, () => newPane())
         )
-        restored.push({ id, kind: 'terminal', hostId: host.id, title: item.title || host.label, status: 'connecting', columns })
+        const tmuxSession = typeof item.tmux === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(item.tmux) ? item.tmux : undefined
+        restored.push({ id, kind: 'terminal', hostId: host.id, title: item.title || host.label, status: 'connecting', columns, tmuxSession })
         active[id] = columns[0][0].paneId
       }
       if (restored.length) {
@@ -269,7 +273,7 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     if (!workspaceRestoredRef.current) return
     const saved: SavedWorkspaceTab[] = tabs
       .filter((tab) => tab.kind === 'terminal' && tab.columns)
-      .map((tab) => ({ hostId: tab.hostId, title: tab.title, columns: tab.columns!.map((column) => column.length) }))
+      .map((tab) => ({ hostId: tab.hostId, title: tab.title, columns: tab.columns!.map((column) => column.length), tmux: tab.tmuxSession }))
     localStorage.setItem(WORKSPACE_KEY, JSON.stringify(saved))
   }, [tabs])
 
@@ -474,12 +478,20 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     setSettings(await window.termite.settings.get())
   }, [])
 
-  const openTerminal = useCallback((host: Host) => {
+  const openTerminal = useCallback((host: Host, tmuxSession?: string) => {
     const id = `tab-${++tabSeq}`
     const pane = newPane()
     setTabs((t) => [
       ...t,
-      { id, kind: 'terminal', hostId: host.id, title: host.label, status: 'connecting', columns: [[pane]] }
+      {
+        id,
+        kind: 'terminal',
+        hostId: host.id,
+        title: tmuxSession ? `${host.label} ⧉ ${tmuxSession}` : host.label,
+        status: 'connecting',
+        columns: [[pane]],
+        tmuxSession
+      }
     ])
     setActivePaneId((m) => ({ ...m, [id]: pane.paneId }))
     setActiveTabId(id)
@@ -503,7 +515,8 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
         hostId: host.id,
         title: `${source.title} copy`,
         status: 'connecting',
-        columns: [[pane]]
+        columns: [[pane]],
+        tmuxSession: source.tmuxSession
       }
     ])
     setActivePaneId((current) => ({ ...current, [id]: pane.paneId }))

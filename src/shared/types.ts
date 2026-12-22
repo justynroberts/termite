@@ -267,3 +267,11 @@ export interface AIResponse {
   command?: string
   error?: string
 }
+
+/** What a host's tmux looks like, probed over an existing session. */
+export interface TmuxInfo {
+  /** tmux binary found on the host */
+  available: boolean
+  version?: string
+  sessions: Array<{ name: string; attachedClients: number }>
+}

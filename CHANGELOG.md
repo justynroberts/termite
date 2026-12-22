@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.0 - 2026-12-22
+
+### Shared terminals (tmux)
+- **Share** on any connected terminal starts a named tmux session on the host that
+  others can join — pair-debug an incident, mentor someone, or have a second pair of
+  eyes watch a risky migration live. No relay, no third-party service: tmux on the
+  host does the work, so anyone with ordinary SSH access can attach. The dialog hands
+  you a ready-made join command (full-control and watch-only variants); from another
+  machine running Termite, it's Share → Attach. Shared tabs reconnect into the same
+  tmux session after a drop, so the session — and everything running in it — survives
+  your laptop's sleep.
+- Shares live on a dedicated tmux socket and are tagged, so the attach list shows
+  exactly Termite's shared sessions — your personal tmux sessions stay private, and
+  shell setups that wrap tmux themselves (zsh4humans' integrated mode) can't confuse
+  it. Verified live with two clients mirroring one session.
+
+### Audit log
+- Session transcripts now render as readable text: ANSI colour codes, prompt redraws
+  and window-title updates are stripped, carriage-return overwrites (progress bars)
+  and backspaces are applied — you read what was on screen, not the raw byte stream.
+  The AI's "what happened here" answers get the same cleaned text.
+
 ## 0.11.0 - 2026-12-22
 
 Three features that make Termite earn the "AI-first" in its tagline.
