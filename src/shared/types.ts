@@ -195,11 +195,25 @@ export interface RunbookStep {
   shell?: 'default' | 'bash' | 'powershell'
 }
 
+export interface RunbookVariable {
+  /** referenced in step commands as {{name}} */
+  name: string
+  description?: string
+  /** prefills the pre-run form */
+  default?: string
+}
+
 export interface Runbook {
   id: string
   name: string
   description?: string
   steps: RunbookStep[]
+  /**
+   * Declared metadata for {{placeholders}} used in step commands. The run form
+   * is driven by the placeholders actually present in the commands; an entry
+   * here adds a description and default for one of them.
+   */
+  variables?: RunbookVariable[]
   createdAt: number
 }
 
@@ -225,6 +239,15 @@ export interface RunbookEvent {
   ok?: boolean
   error?: string
   cancelled?: boolean
+}
+
+/** One line the user submitted in a terminal, captured for cross-host recall. */
+export interface HistoryEntry {
+  id: string
+  hostId: string
+  hostLabel: string
+  command: string
+  at: number
 }
 
 export interface AIRequest {

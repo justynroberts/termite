@@ -12,6 +12,7 @@ let splashWindow: BrowserWindow | null = null
 let store: Store
 let ssh: SSHManager
 let activity: ActivityStore
+let flushHistoryRef: (() => void) | null = null
 
 // Last-resort guard: an SSH client juggles many sockets, and a single stray
 // 'error' or EPIPE must never take down every open session. Real handling
@@ -138,7 +139,8 @@ app.whenReady().then(() => {
   store = new Store()
   activity = new ActivityStore()
   ssh = new SSHManager(store, activity)
-  const { getUpdateActivity } = registerIpc(store, ssh, activity, () => mainWindow)
+  const { getUpdateActivity, flushHistory } = registerIpc(store, ssh, activity, () => mainWindow)
+  flushHistoryRef = flushHistory
 
   // clipboard lives in the main process — bulletproof on every platform.
   // read is sync (paste needs the text immediately in the key handler).
@@ -217,6 +219,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   ssh?.shutdown()
   activity?.flush()
+  flushHistoryRef?.()
   if (process.platform !== 'darwin') app.quit()
 })
 
@@ -224,4 +227,5 @@ app.on('before-quit', () => {
   ssh?.shutdown()
   // transcripts are buffered now, so the tail would be lost on a hard exit
   activity?.flush()
+  flushHistoryRef?.()
 })

@@ -1149,3 +1149,111 @@ code.inline { font-family: var(--font-mono); background: var(--bg-0); padding: 1
   display: flex;
   gap: 8px;
 }
+
+/* ---- cross-host command history palette (Ctrl+Shift+R) ---- */
+.history-backdrop {
+  align-items: flex-start;
+  padding-top: 11vh;
+}
+.history-palette {
+  width: min(680px, calc(100% - 48px));
+  display: flex;
+  flex-direction: column;
+  max-height: 64vh;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-2) 94%, transparent);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
+  backdrop-filter: blur(28px) saturate(1.3);
+  overflow: hidden;
+}
+.history-input-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+}
+.history-input-row input[type='text'] {
+  flex: 1;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--text-0);
+  font-size: 14px;
+}
+.history-list {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.history-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-1);
+  cursor: pointer;
+}
+.history-row.selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.history-cmd {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.history-meta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.history-empty {
+  padding: 26px 10px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.history-footer {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+/* ---- AI error hint chip (sits above the auth banner slot) ---- */
+.ai-error-hint {
+  border-color: color-mix(in srgb, var(--danger, #e5534b) 46%, var(--border));
+}
+.ai-error-hint .auth-handoff-copy span {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+/* ---- runbook variable values shown on a run ---- */
+.run-values {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.run-values code.inline {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

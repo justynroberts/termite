@@ -53,6 +53,8 @@ export interface RunState {
   status: 'running' | 'ok' | 'failed' | 'cancelled'
   steps: RunStepState[]
   startedAt: number
+  /** variable values this run was started with, for display */
+  values?: Record<string, string>
 }
 
 const MAX_HOST_OUTPUT = 200_000
@@ -114,7 +116,7 @@ interface AppState {
   askAI(seed: AiSeed): void
   clearAiSeed(): void
   refreshRunbooks(): Promise<void>
-  runRunbook(rb: Runbook): Promise<void>
+  runRunbook(rb: Runbook, values?: Record<string, string>): Promise<void>
   cancelRun(runId: string): void
   activeForwards: string[]
   settings: AppSettings
@@ -538,10 +540,10 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     }
   }, [])
 
-  const runRunbook = useCallback(async (rb: Runbook) => {
+  const runRunbook = useCallback(async (rb: Runbook, values?: Record<string, string>) => {
     let runId: string
     try {
-      runId = await window.termite.runbooks.run(rb.id)
+      runId = await window.termite.runbooks.run(rb.id, values)
     } catch (err) {
       toast(`Could not start ${rb.name}: ${err instanceof Error ? err.message : err}`, 'error')
       return
@@ -551,6 +553,7 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
       runbookName: rb.name,
       status: 'running',
       startedAt: Date.now(),
+      values,
       steps: rb.steps.map((s) => ({
         stepId: s.id,
         name: s.name,

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.11.0 - 2026-12-22
+
+Three features that make Termite earn the "AI-first" in its tagline.
+
+### Searchable command history across hosts (Ctrl+Shift+R)
+- Every command you run in a terminal is captured into a local, cross-host history
+  (3000 entries, newest first, deduplicated per host). **Ctrl+Shift+R** opens a search
+  palette: type to filter across every host, **Tab** narrows to the current host,
+  **Enter** inserts the command at your prompt — it never runs anything for you.
+  (Ctrl+R is left alone so the remote shell's own reverse-search still works.)
+- Privacy by design: only the command line is stored, never output — and input the
+  remote didn't echo back (password prompts, TUI apps) is never recorded, so secrets
+  typed blind stay out. Lines starting with a space are skipped, shell-style. One
+  click clears everything.
+
+### AI error copilot — "Ask AI why"
+- When a command fails with a recognizable error (command not found, permission
+  denied, connection refused, segfault, tracebacks, …), a quiet chip appears:
+  **"That looks like an error — Ask AI why."** One click sends the error plus recent
+  terminal context to the AI drawer for a diagnosis and likely fix. Dismissable,
+  per-error (it won't nag twice about the same line), and it ignores the error-shaped
+  noise that login banners and dotfiles print.
+- Select any terminal output and a new **Explain** button sends just that selection
+  to the AI for a walkthrough.
+
+### Runbook variables + smarter AI drafting
+- Runbook step commands can now use `{{variable}}` placeholders. Run a runbook and a
+  form asks for each value first (with per-variable descriptions and defaults you can
+  set in the editor); values are substituted verbatim into commands before anything
+  touches a host, and a missing value refuses the whole run up front. The run view
+  shows which values a run used.
+- **Draft with AI** now generates variable-aware runbooks: it proposes `{{variables}}`
+  with descriptions and defaults, and sets sensible per-step timeouts.
+
 ## 0.10.2 - 2026-12-22
 
 - Toggling the menu / sidebar (or any animated layout change) no longer smears a staircase

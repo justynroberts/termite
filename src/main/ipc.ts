@@ -4,6 +4,7 @@ import { readFileSync } from 'fs'
 import { v4 as uuid } from 'uuid'
 import type { AIRequest, AppSettings, Host, PortForward, Runbook, SSHKey, Snippet } from '../shared/types'
 import { RunbookRunner } from './runbooks'
+import { HistoryStore } from './history'
 import { Store } from './store'
 import { SSHManager } from './ssh/SSHManager'
 import { ActivityStore } from './activityStore'
@@ -21,7 +22,7 @@ export function registerIpc(
   ssh: SSHManager,
   activity: ActivityStore,
   getWindow: () => BrowserWindow | null
-): { getUpdateActivity: () => UpdateActivity } {
+): { getUpdateActivity: () => UpdateActivity; flushHistory: () => void } {
   const send = (channel: string, ...args: unknown[]): void => {
     getWindow()?.webContents.send(channel, ...args)
   }
@@ -264,15 +265,34 @@ export function registerIpc(
   ipcMain.handle('runbooks:list', () => store.listRunbooks())
   ipcMain.handle('runbooks:save', (_e, r: Runbook) => store.saveRunbook(r))
   ipcMain.handle('runbooks:delete', (_e, id: string) => store.deleteRunbook(id))
-  ipcMain.handle('runbooks:run', async (_e, id: string) => {
+  ipcMain.handle('runbooks:run', async (_e, id: string, values?: Record<string, string>) => {
     const runbook = store.getRunbook(id)
-    const runId = await runner.start(id)
-    activity.audit('runbook.start', runbook?.name ?? id, `${runbook?.steps.length ?? 0} steps`, 'ok')
+    const safeValues: Record<string, string> = {}
+    for (const [k, v] of Object.entries(values ?? {})) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) safeValues[k] = String(v)
+    }
+    const runId = await runner.start(id, safeValues)
+    const vars = Object.keys(safeValues).length ? ` · ${Object.keys(safeValues).map((k) => `${k}=${safeValues[k]}`).join(', ').slice(0, 200)}` : ''
+    activity.audit('runbook.start', runbook?.name ?? id, `${runbook?.steps.length ?? 0} steps${vars}`, 'ok')
     return runId
   })
   ipcMain.handle('runbooks:cancel', (_e, runId: string) => {
     runner.cancel(runId)
     activity.audit('runbook.cancel', runId, undefined, 'info')
+  })
+
+  // ---- command history (commands only, never output; see HistoryStore) ----
+  const history = new HistoryStore()
+  ipcMain.handle('history:list', () => history.list())
+  ipcMain.handle('history:add', (_e, hostId: string, command: string) => {
+    if (typeof hostId !== 'string' || typeof command !== 'string') return
+    const host = store.getHostRaw(hostId)
+    if (!host) return
+    history.add(hostId, host.label, command)
+  })
+  ipcMain.handle('history:clear', () => {
+    history.clear()
+    activity.audit('history.clear', undefined, undefined, 'info')
   })
 
   // ---- AI ----
@@ -292,6 +312,7 @@ export function registerIpc(
       runbooks: runner.activeCount(),
       transfers: transfersInFlight,
       sessions: ssh.activeShellCount()
-    })
+    }),
+    flushHistory: () => history.flush()
   }
 }

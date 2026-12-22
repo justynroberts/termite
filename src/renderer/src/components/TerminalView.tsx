@@ -6,7 +6,16 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { useApp, type Tab, type TermPane } from '../state'
 import { getTerminalTheme } from '../themes'
-import { IconCopy, IconExternalLink, IconPaste, IconSearch, IconX } from '../icons'
+import { IconCopy, IconExternalLink, IconPaste, IconSearch, IconSparkle, IconX } from '../icons'
+
+/**
+ * Lines that very likely mark a failed command. Deliberately tight: the chip
+ * this feeds must not appear on ordinary output, so patterns favour precision
+ * over recall — a missed error costs one click on Explain, a false positive
+ * costs trust.
+ */
+const ERROR_LINE_RE =
+  /(command not found|permission denied|no such file or directory|connection refused|connection timed out|segmentation fault|out of memory|read-?only file system|unable to locate package|^\s*(fatal|error|panic):|traceback \(most recent call last\)|syntax error near|cannot stat|server certificate verification failed)/i
 
 /**
  * Reduce a URL as it appears on screen to the link it actually is.
@@ -91,13 +100,18 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
   const handledAuthUrls = useRef<Set<string>>(new Set())
   const [selectionLength, setSelectionLength] = useState(0)
   const [authUrl, setAuthUrl] = useState('')
+  /** a freshly rendered error line the AI can explain, with its surrounding output */
+  const [errorHint, setErrorHint] = useState<{ line: string; context: string } | null>(null)
+  /** error lines already explained or dismissed — the scan must not re-offer them */
+  const handledErrors = useRef<Set<string>>(new Set())
+  const getSelectionRef = useRef<() => string>(() => '')
   const [overlay, setOverlay] = useState<
     null | { kind: 'reconnecting' | 'failed' | 'ended'; detail?: string }
   >(null)
   const overlayRef = useRef<typeof overlay>(null)
   overlayRef.current = overlay
   const reconnectNowRef = useRef<() => void>(() => undefined)
-  const { settings, hosts, updatePane, setActivePane, closePane, broadcastTerminalInput, toast } = useApp()
+  const { settings, hosts, updatePane, setActivePane, closePane, broadcastTerminalInput, toast, askAI } = useApp()
   const settingsRef = useRef(settings)
   settingsRef.current = settings
 
@@ -256,6 +270,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
     }
     copyRef.current = copySelection
     pasteRef.current = pasteClipboard
+    getSelectionRef.current = effectiveSelection
     searchRef.current = () => {
       const query = prompt('Find in terminal')
       if (query) {
@@ -281,6 +296,11 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       if (ev.code === 'KeyF') {
         ev.preventDefault()
         searchRef.current()
+        return false
+      }
+      // Ctrl+Shift+R belongs to the history palette (App's global handler);
+      // xterm must neither send it to the remote nor let the page reload
+      if (ev.code === 'KeyR' && ev.shiftKey) {
         return false
       }
       return true
@@ -309,6 +329,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
     let retryTimer: number | null = null
     let everConnected = false
     let startupToastShown = false
+    let lastConnectAt = Date.now()
     const sessionIdRef = { current: undefined as string | undefined }
 
     // auth-url detection, throttled: scanning 80 rendered rows per output chunk
@@ -334,6 +355,30 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
         .map(normaliseAuthUrl)
         .find((url) => /oauth|authorize|login|device/i.test(url) && !handledAuthUrls.current.has(url))
       if (candidate) setAuthUrl(candidate)
+
+      // Fresh error lines get an "Ask AI why" chip. Same rendered rows, same
+      // throttle; skipped in TUI apps (alternate buffer) where "error" on
+      // screen is usually editor content, not a failed command.
+      if (settingsRef.current.aiEnabled && term.buffer.active.type === 'normal') {
+        // the viewport's blank rows below the prompt dominate the tail of
+        // `paragraphs`, so blanks go first and "recent" means recent content
+        const content = paragraphs.filter((p) => p.trim())
+        const recent = content.slice(-12)
+        // Login output is full of harmless error-shaped noise (dotfile
+        // warnings, motd). Everything in the first seconds after connect is
+        // baselined as already-seen: the chip is for errors the user caused.
+        if (Date.now() - lastConnectAt < 3000) {
+          for (const p of recent) if (ERROR_LINE_RE.test(p)) handledErrors.current.add(p.trim())
+          return
+        }
+        const hit = [...recent]
+          .reverse()
+          .find((p) => p.length < 400 && ERROR_LINE_RE.test(p) && !handledErrors.current.has(p.trim()))
+        if (hit) {
+          const context = content.slice(-50).join('\n')
+          setErrorHint((prev) => (prev?.line === hit.trim() ? prev : { line: hit.trim(), context }))
+        }
+      }
     }
     const queueAuthScan = (): void => {
       if (scanQueued) return
@@ -362,6 +407,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           }
           sessionIdRef.current = sessionId
           retries = 0
+          lastConnectAt = Date.now()
           setOverlay(null)
           updatePane(tab.id, pane.paneId, { sessionId, status: 'connected' })
           unsubData?.()
@@ -440,6 +486,82 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       }
     })
 
+    // ---- command capture for cross-host history (Ctrl+Shift+R) ----
+    // A small line editor mirrors what is typed. It only trusts what it can
+    // model: any escape sequence (arrows, tab completion) marks the line as
+    // unknowable and it is skipped — precision over recall. Before a line is
+    // kept, the screen must show the typed text: a password prompt echoes
+    // nothing, so what was typed blind never reaches the history. Lines typed
+    // in TUI apps (alternate buffer) and lines starting with a space (the
+    // shell's own don't-record convention) are skipped too.
+    let lineBuf = ''
+    let lineDirty = false
+    let escState: 0 | 1 | 2 = 0
+    const commitHistory = (): void => {
+      const raw = lineBuf
+      const cmd = raw.trim()
+      const dirty = lineDirty
+      lineBuf = ''
+      lineDirty = false
+      if (dirty || !cmd || raw.startsWith(' ') || cmd.length > 400) return
+      if (term.buffer.active.type !== 'normal') return
+      // The typed text must appear on screen before the line is kept: a
+      // password prompt echoes nothing, so what was typed blind is excluded.
+      // Checked AFTER the echo round-trip has settled — at Enter time the
+      // remote may have echoed only the first characters of a fast burst.
+      const tail = cmd.slice(-Math.min(8, cmd.length))
+      window.setTimeout(() => {
+        if (disposed || term.buffer.active.type !== 'normal') return
+        const buf = term.buffer.active
+        const y = buf.baseY + buf.cursorY
+        let onScreen = ''
+        // the echoed line sits at or above the cursor; command output since
+        // Enter may have pushed it up, so the window is tall
+        for (let r = Math.max(0, y - 15); r <= Math.min(buf.length - 1, y + 2); r++) {
+          onScreen += buf.getLine(r)?.translateToString(true) ?? ''
+        }
+        if (!onScreen.includes(tail)) return
+        void window.termite.history.add(tab.hostId, cmd)
+      }, 350)
+    }
+    const feedHistory = (data: string): void => {
+      for (const ch of data) {
+        if (escState === 1) {
+          escState = ch === '[' || ch === 'O' ? 2 : 0
+          continue
+        }
+        if (escState === 2) {
+          if (/[A-Za-z~]/.test(ch)) escState = 0
+          continue
+        }
+        if (ch === '\r' || ch === '\n') {
+          commitHistory()
+          continue
+        }
+        if (ch === '\x7f' || ch === '\b') {
+          lineBuf = lineBuf.slice(0, -1)
+          continue
+        }
+        if (ch === '\x03' || ch === '\x15') {
+          // ctrl-c / ctrl-u abandon the line
+          lineBuf = ''
+          lineDirty = false
+          continue
+        }
+        if (ch === '\x1b') {
+          escState = 1
+          lineDirty = true
+          continue
+        }
+        if (ch < ' ') {
+          lineDirty = true
+          continue
+        }
+        lineBuf += ch
+        if (lineBuf.length > 450) lineDirty = true
+      }
+    }
+
     // input wired once; routes to whichever session is current
     term.onData((data) => {
       if (retryTimer) {
@@ -456,6 +578,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       }
       const sid = sessionIdRef.current
       if (!sid) return
+      feedHistory(data)
       window.termite.ssh.write(sid, data)
       broadcastTerminalInput(tab.id, pane.paneId, data)
     })
@@ -645,6 +768,60 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           </button>
           <button className="terminal-action" title="Find in terminal (Ctrl+F)" onClick={() => searchRef.current()}>
             <IconSearch size={13} /> Find
+          </button>
+          {settings.aiEnabled && (
+            <button
+              className="terminal-action"
+              title={selectionLength ? 'Ask AI to explain the selected output' : 'Select output to explain'}
+              disabled={!selectionLength}
+              onClick={() => {
+                const sel = getSelectionRef.current()
+                if (sel.trim()) {
+                  askAI({
+                    kind: 'explain-output',
+                    prompt: 'Explain this terminal output.',
+                    context: sel,
+                    label: tab.title
+                  })
+                }
+              }}
+            >
+              <IconSparkle size={13} /> Explain
+            </button>
+          )}
+        </div>
+      )}
+      {active && errorHint && settings.aiEnabled && !authUrl && (
+        <div className="auth-handoff ai-error-hint">
+          <div className="auth-handoff-copy">
+            <strong>That looks like an error</strong>
+            <span>{errorHint.line.slice(0, 160)}</span>
+          </div>
+          <button
+            className="btn primary"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              handledErrors.current.add(errorHint.line)
+              askAI({
+                kind: 'explain-error',
+                prompt: 'Explain this error and give the most likely fix.',
+                context: errorHint.context,
+                label: tab.title
+              })
+              setErrorHint(null)
+            }}
+          >
+            <IconSparkle size={14} /> Ask AI why
+          </button>
+          <button
+            className="icon-btn"
+            title="Dismiss"
+            onClick={() => {
+              handledErrors.current.add(errorHint.line)
+              setErrorHint(null)
+            }}
+          >
+            <IconX size={13} />
           </button>
         </div>
       )}

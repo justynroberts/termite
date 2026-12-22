@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
-  AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, ForwardStateEvent, Host, PortForward,
-  KnownHost, Runbook, RunbookEvent, SessionLogSummary, SSHKey, SessionInfo, Snippet,
+  AIRequest, AIResponse, AppSettings, AuditEvent, FileEntry, ForwardStateEvent, HistoryEntry, Host,
+  PortForward, KnownHost, Runbook, RunbookEvent, SessionLogSummary, SSHKey, SessionInfo, Snippet,
   TransferProgress, UpdateCheck
 } from '../shared/types'
 
@@ -83,9 +83,14 @@ export interface TermiteAPI {
     list(): Promise<Runbook[]>
     save(r: Runbook): Promise<void>
     delete(id: string): Promise<void>
-    run(id: string): Promise<string>
+    run(id: string, values?: Record<string, string>): Promise<string>
     cancel(runId: string): Promise<void>
     onEvent(cb: (ev: RunbookEvent) => void): () => void
+  }
+  history: {
+    list(): Promise<HistoryEntry[]>
+    add(hostId: string, command: string): Promise<void>
+    clear(): Promise<void>
   }
   ai: {
     run(req: AIRequest, sessionId?: string): Promise<AIResponse>
@@ -203,9 +208,14 @@ const api: TermiteAPI = {
     list: () => ipcRenderer.invoke('runbooks:list'),
     save: (r) => ipcRenderer.invoke('runbooks:save', r),
     delete: (id) => ipcRenderer.invoke('runbooks:delete', id),
-    run: (id) => ipcRenderer.invoke('runbooks:run', id),
+    run: (id, values) => ipcRenderer.invoke('runbooks:run', id, values),
     cancel: (runId) => ipcRenderer.invoke('runbooks:cancel', runId),
     onEvent: (cb) => sub('runbook:event', cb as (...args: unknown[]) => void)
+  },
+  history: {
+    list: () => ipcRenderer.invoke('history:list'),
+    add: (hostId, command) => ipcRenderer.invoke('history:add', hostId, command),
+    clear: () => ipcRenderer.invoke('history:clear')
   },
   ai: {
     run: (req, sessionId) => ipcRenderer.invoke('ai:run', req, sessionId),

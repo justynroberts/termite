@@ -58,6 +58,13 @@ export default function RunbookView({ tab, visible }: { tab: Tab; visible: boole
           {run.steps.filter((s) => s.status === 'ok').length}/{run.steps.length} steps
           {run.status !== 'running' ? '' : ` · ${elapsed}s`}
         </span>
+        {run.values && Object.keys(run.values).length > 0 && (
+          <span className="run-values">
+            {Object.entries(run.values).map(([k, v]) => (
+              <code key={k} className="inline" title={`{{${k}}} = ${v}`}>{k}={v}</code>
+            ))}
+          </span>
+        )}
         {run.status === 'running' && (
           <button className="btn danger-outline" onClick={() => cancelRun(run.runId)}>
             <IconX size={13} /> Cancel run

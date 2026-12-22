@@ -1,10 +1,21 @@
 import { useEffect, useState, type JSX } from 'react'
 import { v4 as uuid } from 'uuid'
-import type { Runbook, RunbookStep } from '../../../shared/types'
+import type { Runbook, RunbookStep, RunbookVariable } from '../../../shared/types'
 import { useApp } from '../state'
 import {
   IconChevronDown, IconChevronUp, IconEdit, IconPlay, IconPlus, IconRunbook, IconSparkle, IconTrash
 } from '../icons'
+
+/** The {{placeholders}} actually present in a runbook's commands, in order of first use. */
+export function scanVariables(steps: RunbookStep[]): string[] {
+  const found: string[] = []
+  for (const step of steps) {
+    for (const m of step.command.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)) {
+      if (!found.includes(m[1])) found.push(m[1])
+    }
+  }
+  return found
+}
 
 function newStep(): RunbookStep {
   return {
@@ -21,6 +32,7 @@ function newStep(): RunbookStep {
 export default function RunbooksPanel(): JSX.Element {
   const { runbooks, refreshRunbooks, runRunbook, hosts, toast } = useApp()
   const [editing, setEditing] = useState<Runbook | null>(null)
+  const [filling, setFilling] = useState<Runbook | null>(null)
 
   const run = (rb: Runbook): void => {
     const bad = rb.steps.find((s) => s.hostIds.length === 0 && (s.targetTags?.length ?? 0) === 0)
@@ -28,7 +40,9 @@ export default function RunbooksPanel(): JSX.Element {
       toast(bad ? `Step "${bad.name || '?'}" has no target hosts or tags` : 'Runbook has no steps', 'warn')
       return
     }
-    runRunbook(rb)
+    // a runbook with {{placeholders}} collects their values before anything runs
+    if (scanVariables(rb.steps).length > 0) setFilling(rb)
+    else runRunbook(rb)
   }
 
   const remove = async (rb: Runbook): Promise<void> => {
@@ -92,6 +106,128 @@ export default function RunbooksPanel(): JSX.Element {
           }}
         />
       )}
+      {filling && (
+        <VariablesForm
+          runbook={filling}
+          onCancel={() => setFilling(null)}
+          onRun={(values) => {
+            setFilling(null)
+            runRunbook(filling, values)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/**
+ * Collects a value for every {{placeholder}} the runbook's commands use,
+ * prefilled from the runbook's declared defaults. Nothing runs until this
+ * submits, and the runner refuses any placeholder left without a value.
+ */
+function VariablesForm({
+  runbook, onCancel, onRun
+}: {
+  runbook: Runbook
+  onCancel: () => void
+  onRun: (values: Record<string, string>) => void
+}): JSX.Element {
+  const names = scanVariables(runbook.steps)
+  const meta = new Map((runbook.variables ?? []).map((v) => [v.name, v]))
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(names.map((n) => [n, meta.get(n)?.default ?? '']))
+  )
+  const missing = names.filter((n) => !values[n]?.trim())
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onCancel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+
+  return (
+    <div className="modal-backdrop">
+      <div className="modal" style={{ width: 460 }}>
+        <div className="modal-header">Run {runbook.name}</div>
+        <div className="modal-body">
+          <div className="form-grid">
+            {names.map((n) => (
+              <VariableInput
+                key={n}
+                name={n}
+                description={meta.get(n)?.description}
+                value={values[n] ?? ''}
+                autoFocus={n === names[0]}
+                onChange={(v) => setValues((prev) => ({ ...prev, [n]: v }))}
+              />
+            ))}
+          </div>
+          <div className="hint" style={{ marginTop: 10 }}>
+            Values are inserted into commands exactly as typed.
+          </div>
+        </div>
+        <div className="modal-footer">
+          <button className="btn" onClick={onCancel}>Cancel</button>
+          <button className="btn primary" disabled={missing.length > 0} onClick={() => onRun(values)}>
+            Run
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function VariableMetaRow({
+  name, description, defaultValue, onDescription, onDefault
+}: {
+  name: string
+  description: string
+  defaultValue: string
+  onDescription: (v: string) => void
+  onDefault: (v: string) => void
+}): JSX.Element {
+  return (
+    <>
+      <label><code className="inline">{`{{${name}}}`}</code></label>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input
+          type="text"
+          placeholder="description"
+          value={description}
+          onChange={(e) => onDescription(e.target.value)}
+        />
+        <input
+          type="text"
+          placeholder="default"
+          value={defaultValue}
+          onChange={(e) => onDefault(e.target.value)}
+        />
+      </div>
+    </>
+  )
+}
+
+function VariableInput({
+  name, description, value, autoFocus, onChange
+}: {
+  name: string
+  description?: string
+  value: string
+  autoFocus: boolean
+  onChange: (v: string) => void
+}): JSX.Element {
+  return (
+    <>
+      <label title={description}>{name}</label>
+      <input
+        type="text"
+        value={value}
+        autoFocus={autoFocus}
+        placeholder={description ?? ''}
+        onChange={(e) => onChange(e.target.value)}
+      />
     </>
   )
 }
@@ -174,23 +310,33 @@ function RunbookEditor({
       const res = await window.termite.ai.run({ kind: 'draft-runbook', prompt: aiPrompt })
       if (!res.ok || !res.text) throw new Error(res.error ?? 'no response')
       const raw = res.text.replace(/^```\w*\s*/m, '').replace(/```\s*$/m, '').trim()
-      const parsed = JSON.parse(raw) as { name: string; command: string; parallel?: boolean; continueOnError?: boolean }[]
-      if (!Array.isArray(parsed) || parsed.length === 0) throw new Error('unexpected AI response shape')
+      interface DraftStep { name?: string; command?: string; parallel?: boolean; continueOnError?: boolean; timeoutSec?: number }
+      interface Draft { name?: string; variables?: RunbookVariable[]; steps?: DraftStep[] }
+      const parsed = JSON.parse(raw) as Draft | DraftStep[]
+      // the model now replies with an object; a bare array of steps is the old shape
+      const draft: Draft = Array.isArray(parsed) ? { steps: parsed } : parsed
+      const steps = (draft.steps ?? []).filter((p) => typeof p.command === 'string' && p.command.trim())
+      if (steps.length === 0) throw new Error('unexpected AI response shape')
+      const variables = (draft.variables ?? []).filter(
+        (v): v is RunbookVariable => typeof v?.name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)
+      )
       const defaultHosts = form.steps[0]?.hostIds ?? []
       setForm((f) => ({
         ...f,
-        name: f.name || aiPrompt.slice(0, 48),
-        steps: parsed.map((p) => ({
+        name: f.name || draft.name || aiPrompt.slice(0, 48),
+        variables: variables.length ? variables : f.variables,
+        steps: steps.map((p) => ({
           id: uuid(),
           name: p.name ?? '',
           command: p.command ?? '',
           hostIds: defaultHosts,
           parallel: p.parallel ?? true,
           continueOnError: p.continueOnError ?? false,
+          timeoutSec: typeof p.timeoutSec === 'number' && p.timeoutSec > 0 ? Math.min(p.timeoutSec, 86_400) : undefined,
           shell: 'default' as const
         }))
       }))
-      toast(`AI drafted ${parsed.length} steps — review commands and assign hosts`)
+      toast(`AI drafted ${steps.length} steps — review commands and assign hosts`)
     } catch (err) {
       toast(`AI draft failed: ${err instanceof Error ? err.message : err}`, 'error')
     } finally {
@@ -349,6 +495,39 @@ function RunbookEditor({
           >
             <IconPlus size={14} /> Add step
           </button>
+
+          {scanVariables(form.steps).length > 0 && (
+            <div className="step-card">
+              <div className="step-card-header">
+                <span className="step-number">{'{}'}</span>
+                <span className="run-step-name">Variables</span>
+              </div>
+              <div className="hint">
+                These {'{{placeholders}}'} appear in the commands above. A form asks for their
+                values each time the runbook runs; set a description and default here.
+              </div>
+              <div className="form-grid" style={{ marginTop: 8 }}>
+                {scanVariables(form.steps).map((name) => {
+                  const existing = (form.variables ?? []).find((v) => v.name === name)
+                  const patch = (p: Partial<RunbookVariable>): void =>
+                    setForm((f) => {
+                      const rest = (f.variables ?? []).filter((v) => v.name !== name)
+                      return { ...f, variables: [...rest, { name, ...existing, ...p }] }
+                    })
+                  return (
+                    <VariableMetaRow
+                      key={name}
+                      name={name}
+                      description={existing?.description ?? ''}
+                      defaultValue={existing?.default ?? ''}
+                      onDescription={(v) => patch({ description: v })}
+                      onDefault={(v) => patch({ default: v })}
+                    />
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
         <div className="modal-footer">
           <button className="btn" onClick={onClose}>Cancel</button>

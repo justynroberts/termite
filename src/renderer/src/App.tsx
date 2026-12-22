@@ -13,6 +13,7 @@ import AIDrawer from './components/AIDrawer'
 import AboutModal from './components/AboutModal'
 import TermiteLogo from './components/TermiteLogo'
 import AuditPanel from './components/AuditPanel'
+import HistoryPalette from './components/HistoryPalette'
 import {
   IconForward, IconHistory, IconKey, IconRunbook, IconServer, IconSettings, IconSnippet,
   IconBroadcast, IconDuplicate, IconSplitDown, IconSplitRight, IconX
@@ -39,6 +40,7 @@ export default function App(): JSX.Element {
   const [materialSupported, setMaterialSupported] = useState(false)
   const [zen, setZen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
 
   useEffect(() => {
     window.termite.windowFx.capabilities().then((c) => setMaterialSupported(c.material))
@@ -98,6 +100,11 @@ export default function App(): JSX.Element {
       if (mod && e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         toggleZen()
+      }
+      // Ctrl+Shift+R, not Ctrl+R: the remote shell's own reverse-search stays usable
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault()
+        setHistoryOpen((v) => !v)
       }
       if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') {
         e.preventDefault()
@@ -372,6 +379,38 @@ export default function App(): JSX.Element {
         </button>
       )}
       {aboutOpen && <AboutModal onClose={() => setAboutOpen(false)} />}
+
+      {historyOpen && (
+        <HistoryPalette
+          currentHostId={activeTab?.kind === 'terminal' ? activeTab.hostId : null}
+          onClose={() => setHistoryOpen(false)}
+          onInsert={(cmd) => {
+            const tab = activeTab
+            if (tab?.kind !== 'terminal') {
+              toast('Open a terminal tab to insert a command', 'warn')
+              return
+            }
+            const panes = tab.columns?.flat() ?? []
+            const pane = panes.find((p) => p.paneId === activePaneId[tab.id]) ?? panes[0]
+            if (!pane?.sessionId) {
+              toast('No connected session in this tab', 'warn')
+              return
+            }
+            // insert at the prompt, never run — the remote echoes it for editing
+            window.termite.ssh.write(pane.sessionId, cmd)
+            setTimeout(() => {
+              for (const el of document.querySelectorAll<HTMLTextAreaElement>(
+                '.terminal-mount .xterm-helper-textarea'
+              )) {
+                if (el.offsetParent) {
+                  el.focus()
+                  break
+                }
+              }
+            }, 0)
+          }}
+        />
+      )}
 
       {hostKeyPrompt && (
         <div className="modal-backdrop">

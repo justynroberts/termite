@@ -13,6 +13,23 @@ interface ActiveRun {
   triggerCancel: () => void
 }
 
+export const VARIABLE_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g
+
+/**
+ * Substitute {{name}} placeholders with the values collected before the run.
+ * Values are inserted verbatim — the author controls quoting in the command,
+ * because only they know whether a placeholder sits inside quotes already.
+ * A placeholder with no value refuses the run rather than silently running
+ * a command with a hole in it.
+ */
+function substituteVariables(command: string, values: Record<string, string>): string {
+  return command.replace(VARIABLE_RE, (_m, name: string) => {
+    const v = values[name]
+    if (v === undefined) throw new Error(`no value given for {{${name}}}`)
+    return v
+  })
+}
+
 /** Wrap a step command for the chosen remote interpreter. */
 function wrapCommand(step: RunbookStep): string {
   const cmd = step.command
@@ -42,9 +59,15 @@ export class RunbookRunner {
   ) {}
 
   /** Starts the run and returns its id immediately; execution continues async. */
-  start(runbookId: string): string {
-    const runbook = this.store.getRunbook(runbookId)
-    if (!runbook) throw new Error('Runbook not found')
+  start(runbookId: string, values: Record<string, string> = {}): string {
+    const stored = this.store.getRunbook(runbookId)
+    if (!stored) throw new Error('Runbook not found')
+    // substitution happens up front so a missing value refuses the whole run
+    // before any host is touched, not halfway through a fleet
+    const runbook: Runbook = {
+      ...stored,
+      steps: stored.steps.map((s) => ({ ...s, command: substituteVariables(s.command, values) }))
+    }
     const runId = uuid()
     let triggerCancel = (): void => undefined
     const onCancel = new Promise<never>((_resolve, reject) => {

@@ -24,14 +24,18 @@ Rules:
 - Be concise. Short bullets. Do not restate output the user can already see.`,
   'draft-runbook': `You are an expert sysadmin embedded in an SSH client. The user describes an operational task to run across one or more servers. Design it as an ordered list of runbook steps.
 
-Reply with ONLY a JSON array, no prose, no code fences. Each element:
-{"name": "short step name", "command": "shell command(s), multi-line allowed", "parallel": true|false, "continueOnError": true|false}
+Reply with ONLY a JSON object, no prose, no code fences:
+{"name": "short runbook name",
+ "variables": [{"name": "identifier", "description": "what it is", "default": "sensible default"}],
+ "steps": [{"name": "short step name", "command": "shell command(s), multi-line allowed", "parallel": true|false, "continueOnError": true|false, "timeoutSec": 300}]}
 
 Rules:
 - Split logically: pre-checks first (parallel), the change itself, verification last.
 - Prefer non-interactive flags (-y, --no-pager, DEBIAN_FRONTEND=noninteractive).
 - Fail fast: continueOnError=false unless the step is purely informational.
 - parallel=true only when hosts don't depend on each other for that step (e.g. checks); use false for rolling changes.
+- When the task has a value the operator should choose at run time (a version, service name, package, path, count), reference it in commands as {{variable_name}} and declare it in "variables". Values are substituted verbatim, so place quoting in the command. Omit "variables" when nothing varies.
+- Set timeoutSec per step: generous for upgrades (1200+), short for checks (120). Omit for no timeout.
 - Target Linux/bash unless the user says otherwise.`
 }
 
