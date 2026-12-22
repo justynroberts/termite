@@ -1,262 +1,433 @@
 <!doctype html>
-<!-- MIT License - Copyright (c) fintonlabs.com -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Termite — terminal, fleet management and LLM connectivity</title>
-<meta name="description" content="Termite is a terminal application for macOS and Windows. SSH in tabs and split panes, SFTP, port forwarding, multi-host fleet runbooks, and LLM connectivity with your own API key. MIT licensed.">
-<meta name="color-scheme" content="light dark">
-<link rel="icon" href="icon-64.png">
-<link rel="apple-touch-icon" href="icon.png">
-<meta property="og:type" content="website">
+<title>Termite, a free SSH client for Windows and macOS</title>
+<meta name="description" content="Termite is a free, MIT-licensed SSH client. AI that explains instead of guessing, runbooks that orchestrate fleets, terminals you can share over plain tmux.">
+<link rel="icon" type="image/png" href="img/icon.png">
 <meta property="og:title" content="Termite">
-<meta property="og:description" content="Terminal application for macOS and Windows: SSH, SFTP, tunnels, fleet runbooks, and LLM connectivity with your own API key.">
-<meta property="og:image" content="https://justynroberts.github.io/termite/icon.png">
-<meta name="twitter:card" content="summary">
-
+<meta property="og:description" content="Cross-platform, the missing modern terminal application. Free and MIT-licensed.">
+<meta property="og:image" content="https://justynroberts.github.io/termite/img/shot-terminal.png">
 <script>
-  try {
-    var t = localStorage.getItem('termite-theme');
-    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
-  } catch (e) {}
+/* applied before paint so there is no theme flash */
+(function () {
+  var t = localStorage.getItem('termite-theme');
+  if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+})();
 </script>
+<style>
+/* Schibsted Grotesk carries the voice; Spline Sans Mono is for commands,
+   keybindings and filenames only. Both variable, latin subset, self-hosted. */
+@font-face {
+  font-family: 'Schibsted Grotesk';
+  src: url('fonts/schibsted-grotesk-latin.woff2') format('woff2');
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Spline Sans Mono';
+  src: url('fonts/spline-sans-mono-latin.woff2') format('woff2');
+  font-weight: 400 500;
+  font-display: swap;
+}
 
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style"
-  href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600&family=JetBrains+Mono:wght@400;500&display=swap"
-  onload="this.onload=null;this.rel='stylesheet'">
-<noscript><link rel="stylesheet"
-  href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600&family=JetBrains+Mono:wght@400;500&display=swap"></noscript>
-<link rel="stylesheet" href="styles.css">
+/* palette: spruce neutrals, one fern accent.
+   light = paper-mist, dark = spruce-night. */
+:root {
+  --color-bg: oklch(0.97 0.006 160);          /* paper-mist */
+  --color-surface: oklch(0.993 0.003 160);    /* paper */
+  --color-text: oklch(0.24 0.015 170);        /* spruce-ink */
+  --color-muted: oklch(0.44 0.02 170);        /* spruce-fog */
+  --color-line: oklch(0.86 0.012 160);        /* mist-line */
+  --color-accent: oklch(0.51 0.11 163);       /* fern-deep */
+  --color-accent-text: oklch(0.985 0.004 160);
+  --color-kbd: oklch(0.93 0.008 160);
+  --shadow-img: 0 1px 2px oklch(0.24 0.015 170 / 0.08), 0 12px 32px oklch(0.24 0.015 170 / 0.1);
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --color-bg: oklch(0.175 0.014 175);         /* spruce-night */
+  --color-surface: oklch(0.215 0.016 175);    /* spruce-deep */
+  --color-text: oklch(0.92 0.012 165);        /* moth-white */
+  --color-muted: oklch(0.69 0.018 168);       /* lichen */
+  --color-line: oklch(0.31 0.018 172);        /* night-line */
+  --color-accent: oklch(0.76 0.11 163);       /* fern */
+  --color-accent-text: oklch(0.2 0.03 170);
+  --color-kbd: oklch(0.26 0.016 175);
+  --shadow-img: 0 1px 2px oklch(0 0 0 / 0.4), 0 16px 40px oklch(0 0 0 / 0.35);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: oklch(0.175 0.014 175);
+    --color-surface: oklch(0.215 0.016 175);
+    --color-text: oklch(0.92 0.012 165);
+    --color-muted: oklch(0.69 0.018 168);
+    --color-line: oklch(0.31 0.018 172);
+    --color-accent: oklch(0.76 0.11 163);
+    --color-accent-text: oklch(0.2 0.03 170);
+    --color-kbd: oklch(0.26 0.016 175);
+    --shadow-img: 0 1px 2px oklch(0 0 0 / 0.4), 0 16px 40px oklch(0 0 0 / 0.35);
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: 'Schibsted Grotesk', ui-sans-serif, system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--color-accent); color: var(--color-accent-text); }
+a { color: var(--color-accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 2px; }
+code, kbd, pre { font-family: 'Spline Sans Mono', ui-monospace, monospace; }
+h1, h2, h3 { line-height: 1.12; letter-spacing: -0.02em; text-wrap: balance; margin: 0; }
+p { text-wrap: pretty; }
+img { max-width: 100%; height: auto; display: block; }
+
+.wrap { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+
+/* ---- header ---- */
+header {
+  border-bottom: 1px solid var(--color-line);
+  position: sticky; top: 0; z-index: 10;
+  background: var(--color-bg);
+}
+.bar { display: flex; align-items: center; gap: 20px; height: 56px; }
+.mark { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--color-text); text-decoration: none; }
+.mark img { width: 22px; height: 22px; border-radius: 5px; }
+.mark .ver { font-family: 'Spline Sans Mono', monospace; font-weight: 400; font-size: 12px; color: var(--color-muted); }
+nav { display: flex; gap: 18px; margin-left: auto; }
+nav a { color: var(--color-muted); text-decoration: none; font-size: 14px; }
+nav a:hover { color: var(--color-text); }
+.theme {
+  display: flex; border: 1px solid var(--color-line); border-radius: 7px; overflow: hidden;
+}
+.theme button {
+  all: unset; cursor: pointer; font: 500 12px 'Schibsted Grotesk', sans-serif;
+  color: var(--color-muted); padding: 5px 9px;
+}
+.theme button[aria-pressed="true"] { background: var(--color-kbd); color: var(--color-text); }
+.theme button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+
+/* ---- hero ---- */
+.hero { padding: 72px 0 40px; }
+.hero h1 {
+  font-size: clamp(34px, 6vw, 58px);
+  font-weight: 700;
+  max-width: 17ch;
+}
+.hero .lead {
+  margin: 20px 0 0;
+  font-size: clamp(16px, 2vw, 19px);
+  color: var(--color-muted);
+  max-width: 54ch;
+}
+.hero .lead strong { color: var(--color-text); font-weight: 500; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; align-items: center; }
+.btn {
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 11px 18px; border-radius: 8px; font-weight: 500; font-size: 15px;
+  text-decoration: none; border: 1px solid transparent;
+}
+.btn svg { width: 17px; height: 17px; fill: currentColor; }
+.btn-fill { background: var(--color-accent); color: var(--color-accent-text); }
+.btn-fill:hover { filter: brightness(1.06); }
+.btn-line { border-color: var(--color-line); color: var(--color-text); }
+.btn-line:hover { border-color: var(--color-muted); }
+.btn:active { transform: scale(0.97); }
+.platforms { font-size: 13px; color: var(--color-muted); }
+
+.frame {
+  margin: 48px 0 0;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-img);
+}
+.caption { font-size: 13px; color: var(--color-muted); margin: 10px 2px 0; }
+.caption code { font-size: 12px; }
+
+/* ---- sections ---- */
+section { padding: 56px 0 8px; }
+section > .wrap > h2 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
+.sub { color: var(--color-muted); margin: 0 0 28px; max-width: 58ch; }
+
+/* spec rows */
+.spec { border-top: 1px solid var(--color-line); }
+.spec > div {
+  display: grid; grid-template-columns: 240px 1fr; gap: 24px;
+  padding: 18px 0; border-bottom: 1px solid var(--color-line);
+}
+.spec dt { font-weight: 500; }
+.spec dt .k { display: block; margin-top: 6px; }
+.spec dd { margin: 0; color: var(--color-muted); max-width: 62ch; }
+.spec dd strong { color: var(--color-text); font-weight: 500; }
+kbd {
+  font-size: 12px; background: var(--color-kbd); border: 1px solid var(--color-line);
+  border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; white-space: nowrap;
+}
+
+/* two-up: text beside image */
+.duo { display: grid; grid-template-columns: minmax(280px, 5fr) 7fr; gap: 36px; align-items: start; margin-top: 8px; }
+.duo .frame { margin: 0; }
+.duo h3 { font-size: 20px; margin-bottom: 10px; }
+.duo p { color: var(--color-muted); }
+.duo .cmd {
+  background: var(--color-surface); border: 1px solid var(--color-line); border-radius: 8px;
+  padding: 10px 14px; font-size: 12.5px; overflow-x: auto; color: var(--color-text);
+  margin: 16px 0 0; white-space: pre;
+}
+
+/* plain list for the security section */
+.flat { list-style: none; margin: 0; padding: 0; max-width: 68ch; }
+.flat li { padding: 10px 0; border-bottom: 1px solid var(--color-line); color: var(--color-muted); }
+.flat li strong { color: var(--color-text); font-weight: 500; }
+
+/* download table */
+.get { border-top: 1px solid var(--color-line); }
+.get a.row {
+  display: grid; grid-template-columns: 26px 170px 1fr auto; gap: 16px; align-items: center;
+  padding: 16px 0; border-bottom: 1px solid var(--color-line);
+  color: var(--color-text); text-decoration: none;
+}
+.get a.row:hover { background: color-mix(in oklab, var(--color-surface) 60%, transparent); }
+.get svg { width: 20px; height: 20px; fill: var(--color-muted); justify-self: center; }
+.get .what { color: var(--color-muted); font-size: 14px; }
+.get .go { color: var(--color-accent); font-size: 14px; font-weight: 500; }
+.src {
+  margin-top: 24px; background: var(--color-surface); border: 1px solid var(--color-line);
+  border-radius: 8px; padding: 14px 18px; font-size: 13px; overflow-x: auto; white-space: pre; line-height: 1.7;
+}
+.src .c { color: var(--color-muted); }
+
+footer { margin-top: 72px; border-top: 1px solid var(--color-line); }
+footer .bar { height: auto; padding: 22px 0; font-size: 13.5px; color: var(--color-muted); flex-wrap: wrap; }
+footer a { color: var(--color-muted); }
+footer a:hover { color: var(--color-text); }
+
+@media (max-width: 760px) {
+  .bar { gap: 12px; }
+  nav { display: none; }
+  .spec > div { grid-template-columns: 1fr; gap: 6px; padding: 16px 0; }
+  .duo { grid-template-columns: 1fr; }
+  .get a.row { grid-template-columns: 26px 1fr auto; }
+  .get .what { display: none; }
+  .hero { padding-top: 48px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .btn:active { transform: none; }
+}
+</style>
 </head>
 <body>
 
-<a class="skip" href="#main">Skip to content</a>
-
-<header class="top">
-  <div class="wrap top-in">
-    <a class="brand" href="./"><img src="icon-64.png" alt="" width="22" height="22"><b>termite</b></a>
-    <span class="ver" id="ver">v0.9.0</span>
-    <span class="top-sp"></span>
-    <nav>
-      <a href="#install">install</a>
-      <a href="#terminal" class="opt">terminal</a>
-      <a href="#fleet" class="opt">fleet</a>
-      <a href="#llm" class="opt">llm</a>
-      <a href="https://github.com/justynroberts/termite" rel="noopener">source</a>
+<header>
+  <div class="wrap bar">
+    <a class="mark" href="#">
+      <img src="img/icon.png" alt="" width="22" height="22">
+      termite <span class="ver" id="ver">v0.12.0</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#features">features</a>
+      <a href="#sharing">sharing</a>
+      <a href="#security">security</a>
+      <a href="#download">download</a>
+      <a href="https://github.com/justynroberts/termite">github</a>
     </nav>
-    <button class="tog" id="theme" aria-label="Switch colour theme" title="Switch colour theme">
-      <svg class="sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.6M12 19.4V22M2 12h2.6M19.4 12H22M4.9 4.9l1.9 1.9M17.2 17.2l1.9 1.9M19.1 4.9l-1.9 1.9M6.8 17.2l-1.9 1.9"/></svg>
-      <svg class="moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.6A8.6 8.6 0 1 1 9.4 3.5a6.9 6.9 0 0 0 11.1 11.1z"/></svg>
-    </button>
+    <div class="theme" role="group" aria-label="Colour theme">
+      <button data-set="light" aria-pressed="false">light</button>
+      <button data-set="auto" aria-pressed="true">auto</button>
+      <button data-set="dark" aria-pressed="false">dark</button>
+    </div>
   </div>
 </header>
 
-<main id="main">
-<div class="wrap">
-
-  <section class="intro" style="border-top:0">
-    <h1 class="rv">A terminal client that doesn’t assume you only have one server.</h1>
-    <p class="lead rv" style="--d:40ms">
-      SSH sessions in tabs and split panes, SFTP, port forwarding, and a host vault
-      with agent, key and bastion support. Run a step across forty machines and watch
-      the exit codes come back. Wire up an LLM with <strong>your own API key</strong>,
-      or leave it off.
-    </p>
-    <p class="rv" style="--d:70ms">
-      Electron and xterm.js, on <strong>macOS and Windows</strong>. MIT licensed.
-      No account, no telemetry, no server in the middle.
-    </p>
-
-    <dl class="pillars rv" style="--d:100ms">
-      <div><dt>Terminal</dt><dd>Up to 8 live panes per tab, WebGL renderer, Powerline and Nerd Font glyphs, 10 themes.</dd></div>
-      <div><dt>Fleet</dt><dd>Multi-step runbooks across many hosts, parallel or rolling, with per-host exit codes.</dd></div>
-      <div><dt>LLM</dt><dd>Bring your own Anthropic key. Reads your scrollback on request. Nothing runs unattended.</dd></div>
-    </dl>
-
-    <div class="get rv" style="--d:130ms">
-      <a class="btn" id="dl-mac" href="https://github.com/justynroberts/termite/releases/latest" rel="noopener">macOS <span>.dmg · universal</span></a>
-      <a class="btn alt" id="dl-win" href="https://github.com/justynroberts/termite/releases/latest" rel="noopener">Windows <span>.exe · x64</span></a>
-      <a class="btn alt" href="https://github.com/justynroberts/termite" rel="noopener">Source</a>
+<main>
+  <div class="wrap hero">
+    <h1>The missing modern terminal application.</h1>
+    <p class="lead">Cross-platform, free and MIT-licensed. Termite is an SSH client with
+      <strong>AI that explains instead of guessing</strong>,
+      <strong>runbooks that orchestrate whole fleets</strong>, and
+      <strong>terminals you can hand to a colleague</strong> over plain tmux.
+      No account, no cloud, no subscription. Your keys never leave your machine.</p>
+    <div class="actions">
+      <a class="btn btn-fill" href="https://github.com/justynroberts/termite/releases/latest">
+        <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M224 144v64a8 8 0 0 1-8 8H40a8 8 0 0 1-8-8v-64a8 8 0 0 1 16 0v56h160v-56a8 8 0 0 1 16 0m-101.66 5.66a8 8 0 0 0 11.32 0l40-40a8 8 0 0 0-11.32-11.32L136 124.69V32a8 8 0 0 0-16 0v92.69L93.66 98.34a8 8 0 0 0-11.32 11.32Z"/></svg>
+        Download latest release
+      </a>
+      <a class="btn btn-line" href="https://github.com/justynroberts/termite">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+        View source
+      </a>
+      <span class="platforms">Windows and macOS</span>
     </div>
-    <p class="note rv" style="--d:160ms">
-      macOS builds are signed and notarised — they open without a Gatekeeper prompt.
-      Windows builds are unsigned; SmartScreen asks once.
-    </p>
 
-    <div class="term rv" style="--d:120ms" id="term" aria-label="Example of a Termite session">
-      <div class="term-top" aria-hidden="true"><i>runbook</i> &nbsp;—&nbsp; live run view</div>
-      <div class="term-body" id="term-body" aria-hidden="true"></div>
-    </div>
-  </section>
+    <figure style="margin:0">
+      <div class="frame">
+        <img src="img/shot-terminal.png" alt="Termite connected to a macOS host over SSH, showing a powerlevel10k prompt with syntax-highlighted commands" width="1360" height="620">
+      </div>
+      <figcaption class="caption">A live session. Full xterm compatibility, WebGL rendering, powerline glyphs, splits, broadcast input and a zen mode that gets out of your way.</figcaption>
+    </figure>
+  </div>
 
-  <section id="install">
-    <h2>Install</h2>
-    <p class="sub">Builds are attached to each GitHub release. No package manager yet.</p>
-    <div class="rows">
-      <div><span class="k">macOS</span><span class="v"><code>Termite-&lt;ver&gt;-mac.dmg</code> — universal, Apple Silicon and Intel. Signed with a Developer ID and notarised, so it opens normally and updates itself in the background.</span></div>
-      <div><span class="k">Windows installer</span><span class="v"><code>Termite-Setup-&lt;ver&gt;.exe</code> — x64, per-user, choose your own install directory. Updates itself in the background.</span></div>
-      <div><span class="k">Windows portable</span><span class="v"><code>Termite-Portable-&lt;ver&gt;.exe</code> — no install. Tells you when a new version exists; replace the file yourself.</span></div>
-      <div><span class="k">From source</span><span class="v"><code>npm install</code>, then <code>npm run dev</code>. Node 22, no native toolchain needed.</span></div>
-    </div>
-  </section>
-
-  <section id="terminal">
-    <h2>Terminal</h2>
-    <p class="sub">xterm.js on the WebGL renderer, 256 colour.</p>
-
-    <h3>Panes and tabs</h3>
-    <ul class="tight">
-      <li>Up to 8 panes per tab in columns and rows, each its own SSH session.</li>
-      <li>Panes collapse when their shell exits. <code>Ctrl+Shift+W</code> closes one directly.</li>
-      <li>Open tabs and split layouts are restored after restart, with fresh connections.</li>
-      <li>Duplicate a session to open a second independent connection to the same host.</li>
-      <li>Synchronised input broadcasts typing to every pane in a tab, with an armed state you cannot miss.</li>
-      <li>Zen mode (<code>Ctrl+Shift+Z</code>) hides all chrome.</li>
-    </ul>
-
-    <h3>Fonts and glyphs</h3>
-    <ul class="tight">
-      <li>Core Powerline glyphs are drawn by the renderer, so they work in any font.</li>
-      <li>Symbols Nerd Font is bundled for the extended set; a system Nerd Font is preferred when present.</li>
-      <li>JetBrains Mono, Fira Code, IBM Plex Mono and Source Code Pro ship with the app.</li>
-      <li>10 themes: Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox, One Dark, Monokai, Solarized dark and light, Termite Dark.</li>
-    </ul>
-
-    <h3>Clipboard</h3>
-    <ul class="tight">
-      <li><code>Ctrl+C</code> copies when there is a selection and sends SIGINT when there is not.</li>
-      <li><code>Ctrl+Shift+C</code> always copies; right-click copies a selection or pastes.</li>
-      <li>Optional copy-on-select, PuTTY style.</li>
-      <li>Multi-line pastes ask for confirmation before they reach the shell.</li>
-    </ul>
-  </section>
-
-  <section id="fleet">
-    <h2>Fleet management</h2>
-    <p class="sub">Runbooks: ordered steps, each targeting one host or many.</p>
-    <div class="rows">
-      <div><span class="k">Targeting</span><span class="v">Each step picks its own hosts. Run them in parallel, or roll one at a time.</span></div>
-      <div><span class="k">Failure</span><span class="v">Fail-fast or continue-on-error, set per step. Optional per-step timeout.</span></div>
-      <div><span class="k">Interpreter</span><span class="v">Login shell, bash, or PowerShell for Windows hosts — chosen per step.</span></div>
-      <div><span class="k">While running</span><span class="v">Step timeline, per-host status and exit codes, streaming output you can collapse, cancel mid-run.</span></div>
-      <div><span class="k">Drafting</span><span class="v">Describe the job and the LLM writes the steps — pre-checks, change, verification — for you to review and target before anything runs.</span></div>
-      <div><span class="k">Audit</span><span class="v">30 days of local activity: connections, transfers, runbook starts and cancels. On your machine, not sent anywhere.</span></div>
+  <section id="features">
+    <div class="wrap">
+      <h2>What it does</h2>
+      <p class="sub">Everything below ships in the free download. There is no paid tier to unlock.</p>
+      <dl class="spec">
+        <div>
+          <dt>Ask AI why <span class="k"><kbd>one click</kbd></span></dt>
+          <dd>When a command fails, a quiet chip offers to explain. The AI reads the error with its surrounding output and answers with the likely fix. It also drafts commands from plain English, but <strong>it only ever types at your prompt, it never presses enter</strong>.</dd>
+        </div>
+        <div>
+          <dt>Runbooks <span class="k"><kbd>multi-host</kbd></span></dt>
+          <dd>Multi-step procedures that run across many hosts at once, sequential or rolling, targeted by tag. Steps take <code>{{variables}}</code> collected in a form before anything touches a server, and a missing value refuses the whole run. The AI can draft a runbook from a sentence.</dd>
+        </div>
+        <div>
+          <dt>Shared terminals <span class="k"><kbd>tmux</kbd></span></dt>
+          <dd>One button starts a named tmux session on the host that a colleague can join from their own SSH connection, full control or watch-only. Nothing relays through anyone's cloud, including ours. We do not have one.</dd>
+        </div>
+        <div>
+          <dt>Command history <span class="k"><kbd>Ctrl+Shift+R</kbd></span></dt>
+          <dd>Search every command you have run, across every host. Enter inserts it at the prompt without running it. Only command lines are stored, never output, and input the remote did not echo back (password prompts) is never recorded.</dd>
+        </div>
+        <div>
+          <dt>File transfer <span class="k"><kbd>SFTP</kbd></span></dt>
+          <dd>A proper file browser per host with uploads, downloads and progress. Connections heal themselves after your laptop sleeps.</dd>
+        </div>
+        <div>
+          <dt>Port forwarding <span class="k"><kbd>local, remote, SOCKS5</kbd></span></dt>
+          <dd>Tunnels that reconnect with backoff when the link drops instead of silently dying. Jump host chains supported everywhere.</dd>
+        </div>
+        <div>
+          <dt>Reconnect <span class="k"><kbd>automatic</kbd></span></dt>
+          <dd>Dropped sessions retry with exponential backoff and keep your scrollback. A clean <code>exit</code> is left alone. A failed first connect is never retried, because a bad password retried six times is how accounts get locked.</dd>
+        </div>
+        <div>
+          <dt>Audit log <span class="k"><kbd>local, 30 days</kbd></span></dt>
+          <dd>Who did what, where, and when, with full session transcripts rendered as readable text. Ask the AI to summarise a session after the fact.</dd>
+        </div>
+      </dl>
     </div>
   </section>
 
-  <section id="hosts">
-    <h2>Hosts, auth and keys</h2>
-    <div class="rows">
-      <div><span class="k">Vault</span><span class="v">Groups, tags, colours, search. Double-click connects; right-click edits. Import from <code>~/.ssh/config</code>.</span></div>
-      <div><span class="k">Auth</span><span class="v">Password, private key, or agent — Windows OpenSSH agent and <code>SSH_AUTH_SOCK</code>.</span></div>
-      <div><span class="k">Bastions</span><span class="v">Jump host chaining for anything not directly reachable.</span></div>
-      <div><span class="k">Host keys</span><span class="v">Pinned on first use. A changed fingerprint refuses the connection. Pins are listed and removable in settings.</span></div>
-      <div><span class="k">Key generation</span><span class="v">ed25519 in OpenSSH format, or RSA-4096. Copy the public key for <code>authorized_keys</code>, or import one you have.</span></div>
-      <div><span class="k">Per host</span><span class="v">Environment variables and startup commands that run on connect.</span></div>
+  <section id="sharing">
+    <div class="wrap">
+      <h2>Share a terminal like you mean it</h2>
+      <div class="duo">
+        <div>
+          <h3>Plain tmux, no relay</h3>
+          <p>Pair-debug an incident, mentor someone through a deploy, or have a second pair of eyes on a risky migration before you press enter. Termite starts the session inside tmux on the host, so anyone with ordinary SSH access can attach, from Termite or from any terminal on earth.</p>
+          <p>The session outlives your connection. Close the laptop, drive home, reattach, and everything is still running.</p>
+          <div class="cmd">ssh you@host -t "tmux -L termite attach -t pair"</div>
+        </div>
+        <div class="frame">
+          <img src="img/shot-share.png" alt="The share dialog showing a session name field and copyable join commands, full control and watch-only" width="1360" height="700">
+        </div>
+      </div>
     </div>
-  </section>
-
-  <section id="files">
-    <h2>Files and tunnels</h2>
-    <div class="rows">
-      <div><span class="k">SFTP</span><span class="v">Dual-pane local and remote. Whole directories up or down with live progress. mkdir, recursive delete, rename, chmod, path bar, multi-select.</span></div>
-      <div><span class="k">Forwarding</span><span class="v">Local, remote and dynamic (SOCKS5), each started and stopped from the same window as the shell using it.</span></div>
-      <div><span class="k">Snippets</span><span class="v">Saved commands, sent to the focused pane.</span></div>
-    </div>
-  </section>
-
-  <section id="llm">
-    <h2>LLM connectivity</h2>
-    <p class="sub">Optional. Off until you paste a key, and it is your key.</p>
-    <div class="rows">
-      <div><span class="k">Provider</span><span class="v">Anthropic. Your key is stored encrypted by the OS keychain and sent to the Anthropic API and nowhere else. There is no Termite server.</span></div>
-      <div><span class="k">Context</span><span class="v">When you ask it to explain an error or some output, it is given the recent scrollback of the focused pane. Otherwise it sees nothing.</span></div>
-      <div><span class="k">Commands</span><span class="v">Describe what you want, get a command back with <b>Run</b>, <b>Insert</b> and <b>Copy</b>. Nothing executes until you click. Destructive commands come back with guardrails attached.</span></div>
-      <div><span class="k">Also</span><span class="v">Explain output, summarise a session, draft a runbook, or plain sysadmin chat. <code>Ctrl+K</code> opens it.</span></div>
-      <div><span class="k">Without a key</span><span class="v">Everything else works. No prompts, no upsell, no calls out.</span></div>
-    </div>
-  </section>
-
-  <section id="keys">
-    <h2>Keyboard</h2>
-    <table>
-      <thead><tr><th>Action</th><th>Binding</th></tr></thead>
-      <tbody>
-        <tr><td>LLM panel</td><td><kbd>Ctrl/Cmd</kbd> <kbd>K</kbd></td></tr>
-        <tr><td>Find in scrollback</td><td><kbd>Ctrl/Cmd</kbd> <kbd>F</kbd></td></tr>
-        <tr><td>Split pane right</td><td><kbd>Ctrl/Cmd</kbd> <kbd>Shift</kbd> <kbd>E</kbd></td></tr>
-        <tr><td>Split pane down</td><td><kbd>Ctrl/Cmd</kbd> <kbd>Shift</kbd> <kbd>O</kbd></td></tr>
-        <tr><td>Duplicate session</td><td><kbd>Ctrl/Cmd</kbd> <kbd>Shift</kbd> <kbd>D</kbd></td></tr>
-        <tr><td>Close pane</td><td><kbd>Ctrl/Cmd</kbd> <kbd>Shift</kbd> <kbd>W</kbd></td></tr>
-        <tr><td>Close tab</td><td><kbd>Ctrl/Cmd</kbd> <kbd>W</kbd></td></tr>
-        <tr><td>Hide side panel</td><td><kbd>Ctrl/Cmd</kbd> <kbd>B</kbd></td></tr>
-        <tr><td>Zen mode</td><td><kbd>Ctrl/Cmd</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></td></tr>
-        <tr><td>Next / previous tab</td><td><kbd>Ctrl</kbd> <kbd>Tab</kbd></td></tr>
-      </tbody>
-    </table>
   </section>
 
   <section id="security">
-    <h2>Where data lives</h2>
-    <ul class="tight">
-      <li>Passwords, private keys, passphrases and the API key are encrypted with the OS keychain — DPAPI on Windows, Keychain on macOS, via Electron <code>safeStorage</code> — before they touch disk. They sit in <code>termite-store.json</code> in the app's user-data folder.</li>
-      <li>The renderer never receives a stored secret. SSH runs in the main process behind a typed IPC bridge with <code>contextIsolation</code> on.</li>
-      <li>Host keys are pinned on first use; a mismatch refuses the connection.</li>
-      <li>The activity log is local and keeps 30 days.</li>
-      <li>No account, no sign-in, no telemetry. The only outbound calls are SSH to your hosts, GitHub for update checks, and Anthropic if you configured a key.</li>
-    </ul>
-    <div class="callout">
-      <b>Updates.</b> Termite checks GitHub Releases shortly after launch, every couple of hours,
-      and on window focus. It skips the check while a runbook or transfer is running, and it never
-      restarts without asking — the dialog says how many sessions the restart will disconnect.
-      Turn it off in Settings → Updates.
+    <div class="wrap">
+      <h2>Built suspicious</h2>
+      <p class="sub">An SSH client holds the keys to everything you run. It should behave accordingly.</p>
+      <ul class="flat">
+        <li><strong>Secrets stay local.</strong> Passwords, keys and passphrases are encrypted with the operating system keychain and never shown back in full, even to the interface.</li>
+        <li><strong>Host keys are pinned.</strong> First contact asks you before trusting anything, because a man in the middle on the first connection would otherwise be pinned permanently and silently. Mismatches refuse to connect.</li>
+        <li><strong>The AI is on a leash.</strong> Suggestions are inserted at your prompt for review, never executed. Terminal context goes to the Anthropic API with your own key, and nowhere else. Turn it off entirely and everything else still works.</li>
+        <li><strong>No telemetry, no account, no sync service.</strong> The absence of a cloud is a feature. Export is a file you own.</li>
+        <li><strong>Renderer sandboxed.</strong> Context isolation on, node integration off, Electron fuses burned, ASAR integrity enforced.</li>
+      </ul>
     </div>
   </section>
 
-  <section id="build">
-    <h2>Build it yourself</h2>
-<pre><code>git clone https://github.com/justynroberts/termite
-cd termite &amp;&amp; npm install
-
-npm run dev           <span class="cm"># hot reload</span>
-npm run typecheck     <span class="cm"># both tsconfig projects</span>
-npm run package:mac   <span class="cm"># dmg + zip, universal</span>
-npm run package:win   <span class="cm"># installer + portable</span></code></pre>
-    <p class="note" style="margin-top:.8rem">
-      Signed macOS builds need a Developer ID in the keychain and a stored
-      <code>notarytool</code> profile; see <code>package:mac:signed</code>.
-    </p>
+  <section id="download">
+    <div class="wrap">
+      <h2>Get it</h2>
+      <p class="sub">Installed copies update themselves from GitHub releases. The app asks before restarting.</p>
+      <div class="get">
+        <a class="row" href="https://github.com/justynroberts/termite/releases/latest">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M0,0H11.377V11.372H0ZM12.623,0H24V11.372H12.623ZM0,12.623H11.377V24H0Zm12.623,0H24V24H12.623"/></svg>
+          <span>Windows</span>
+          <span class="what">Installer and portable builds, x64</span>
+          <span class="go">latest release</span>
+        </a>
+        <a class="row" href="https://github.com/justynroberts/termite/releases/latest">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>
+          <span>macOS</span>
+          <span class="what">Signed dmg, Apple silicon</span>
+          <span class="go">latest release</span>
+        </a>
+        <a class="row" href="https://github.com/justynroberts/termite/releases/latest">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+          <span>Changelog</span>
+          <span class="what">Every release, with what changed and why</span>
+          <span class="go">read it</span>
+        </a>
+      </div>
+      <div class="src"><span class="c"># or build it yourself</span>
+git clone https://github.com/justynroberts/termite.git
+cd termite
+npm install
+npm run package</div>
+    </div>
   </section>
-
-</div>
 </main>
 
-<div class="wrap">
-  <footer>
-    <span>Termite — MIT licensed. © 2026 Justyn Roberts.</span>
-    <span class="foot-sp"></span>
-    <a href="https://github.com/justynroberts/termite" rel="noopener">source</a>
-    <a href="https://github.com/justynroberts/termite/releases" rel="noopener">releases</a>
-    <a href="https://github.com/justynroberts/termite/issues" rel="noopener">issues</a>
-    <button class="info" id="info-btn" aria-label="About this app">about</button>
-  </footer>
-</div>
-
-<dialog id="about">
-  <div class="dlg">
-    <h2>Termite</h2>
-    <p style="margin:0 0 .8rem">Terminal application for macOS and Windows.</p>
-    <div class="r"><span>version</span><span id="about-ver">0.9.0</span></div>
-    <div class="r"><span>licence</span><span>MIT</span></div>
-    <div class="r"><span>source</span><a href="https://github.com/justynroberts/termite" target="_blank" rel="noopener">github.com/justynroberts/termite</a></div>
-    <div class="r"><span>made by</span><a href="https://fintonlabs.com" target="_blank" rel="noopener">Made by FintonLabs</a></div>
-    <button class="btn alt close" id="about-close">close</button>
+<footer>
+  <div class="wrap bar">
+    <span>MIT licensed. Built by <a href="https://github.com/justynroberts">Justyn Roberts</a>.</span>
+    <nav aria-label="Footer" style="margin-left:auto; display:flex; gap:18px">
+      <a href="https://github.com/justynroberts/termite/blob/main/CHANGELOG.md">changelog</a>
+      <a href="https://github.com/justynroberts/termite/issues">issues</a>
+      <a href="https://github.com/justynroberts/termite">source</a>
+    </nav>
   </div>
-</dialog>
+</footer>
 
-<script src="app.js"></script>
+<script>
+/* theme control: light / auto / dark, persisted */
+(function () {
+  var group = document.querySelector('.theme');
+  function paint(mode) {
+    group.querySelectorAll('button').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.set === mode));
+    });
+  }
+  var saved = localStorage.getItem('termite-theme');
+  paint(saved === 'light' || saved === 'dark' ? saved : 'auto');
+  group.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    var mode = b.dataset.set;
+    if (mode === 'auto') {
+      localStorage.removeItem('termite-theme');
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      localStorage.setItem('termite-theme', mode);
+      document.documentElement.setAttribute('data-theme', mode);
+    }
+    paint(mode);
+  });
+})();
+/* current version in the wordmark, from the latest release tag */
+fetch('https://api.github.com/repos/justynroberts/termite/releases/latest')
+  .then(function (r) { return r.ok ? r.json() : null; })
+  .then(function (rel) {
+    if (rel && rel.tag_name) document.getElementById('ver').textContent = rel.tag_name;
+  })
+  .catch(function () {});
+</script>
 </body>
 </html>
