@@ -459,9 +459,19 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       window.termite.ssh.write(sid, data)
       broadcastTerminalInput(tab.id, pane.paneId, data)
     })
+    // The canvas refits every frame of a layout animation (sidebar toggle, zen
+    // mode, window drag), but the REMOTE must only hear the settled size. Each
+    // intermediate resize is a SIGWINCH, and a shell with a right-aligned prompt
+    // (powerlevel10k etc.) redraws it at every width — leaving a staircase of
+    // stale prompts down the scrollback.
+    let remoteResize: number | undefined
     term.onResize(({ cols, rows }) => {
-      const sid = sessionIdRef.current
-      if (sid) window.termite.ssh.resize(sid, cols, rows)
+      if (remoteResize) clearTimeout(remoteResize)
+      remoteResize = window.setTimeout(() => {
+        remoteResize = undefined
+        const sid = sessionIdRef.current
+        if (sid) window.termite.ssh.resize(sid, cols, rows)
+      }, 200)
     })
 
     connect()
@@ -492,6 +502,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       disposed = true
       startedRef.current = false
       if (retryTimer) clearTimeout(retryTimer)
+      if (remoteResize) clearTimeout(remoteResize)
       reconnectNowRef.current = () => undefined
       el.removeEventListener('contextmenu', onContextMenu)
       el.removeEventListener('focusin', onFocusIn)

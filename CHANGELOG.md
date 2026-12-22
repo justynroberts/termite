@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2 - 2026-12-22
+
+- Toggling the menu / sidebar (or any animated layout change) no longer smears a staircase
+  of stale right-aligned prompts down the terminal: the canvas still refits every frame,
+  but the remote host is only told the settled size, so the shell redraws its prompt once
+  instead of at every intermediate width.
+
 ## 0.10.1 - 2026-12-22
 
 - The store (hosts, keys, pins, settings) is snapshotted automatically the first time a
