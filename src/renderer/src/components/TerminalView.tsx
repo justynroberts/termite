@@ -413,6 +413,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
     let retries = 0
     let retryTimer: number | null = null
     let everConnected = false
+    let endedCleanly = false
     let startupToastShown = false
     let lastConnectAt = Date.now()
     const sessionIdRef = { current: undefined as string | undefined }
@@ -476,6 +477,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
 
     const connect = (): void => {
       if (disposed) return
+      endedCleanly = false
       if (retryTimer) {
         clearTimeout(retryTimer)
         retryTimer = null
@@ -532,8 +534,30 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
         })
     }
 
+    // Attempts against a down interface (lid just opened, Wi-Fi still
+    // reassociating) would burn the whole retry budget in seconds. While the
+    // OS says we're offline, reconnection waits for the 'online' event instead
+    // of counting failures.
+    let onlineListener: (() => void) | null = null
+    const waitForNetwork = (): void => {
+      if (disposed || onlineListener) return
+      setOverlay({ kind: 'reconnecting', detail: 'waiting for network' })
+      term.writeln('\r\n\x1b[33m⟳ Connection lost — waiting for the network to come back.\x1b[0m')
+      onlineListener = () => {
+        if (onlineListener) window.removeEventListener('online', onlineListener)
+        onlineListener = null
+        // a beat for DHCP/DNS to settle before the first attempt
+        if (!disposed && !retryTimer) retryTimer = window.setTimeout(connect, 1500)
+      }
+      window.addEventListener('online', onlineListener)
+    }
+
     const scheduleReconnect = (reason?: string): void => {
-      if (disposed || retryTimer) return
+      if (disposed || retryTimer || onlineListener) return
+      if (!navigator.onLine) {
+        waitForNetwork()
+        return
+      }
       if (retries >= RECONNECT_MAX) {
         term.writeln(`\r\n\x1b[31m✗ Gave up after ${RECONNECT_MAX} reconnect attempts.\x1b[0m`)
         setOverlay({ kind: 'failed', detail: reason })
@@ -549,6 +573,10 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       retryTimer = window.setTimeout(connect, delay)
     }
     reconnectNowRef.current = () => {
+      if (onlineListener) {
+        window.removeEventListener('online', onlineListener)
+        onlineListener = null
+      }
       retries = 0
       connect()
     }
@@ -561,6 +589,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
         unsubData = null
         sessionIdRef.current = undefined
         if (info.clean) {
+          endedCleanly = true
           term.writeln('\r\n\x1b[2mSession ended. Press Enter or click Reconnect to start a new one.\x1b[0m')
           setOverlay({ kind: 'ended' })
         } else {
@@ -569,6 +598,23 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       } else if (info.status === 'error') {
         scheduleReconnect(info.error)
       }
+    })
+
+    // Wake from sleep: the main process has already destroyed stale sockets,
+    // so a dead session announces itself through the status events above.
+    // What's handled here is the retry budget — attempts burned against a
+    // sleeping network don't count, and a session that gave up while the lid
+    // was shut gets to try again on its own.
+    const unsubResume = window.termite.power.onResume(() => {
+      if (disposed || !everConnected) return
+      retries = 0
+      if (sessionIdRef.current || endedCleanly) return
+      if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      if (!navigator.onLine) waitForNetwork()
+      else retryTimer = window.setTimeout(connect, 1500)
     })
 
     // ---- command capture for cross-host history (Ctrl+Shift+R) ----
@@ -715,7 +761,9 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       el.removeEventListener('contextmenu', onContextMenu)
       el.removeEventListener('focusin', onFocusIn)
       el.removeEventListener('mousedown', onMouseDown)
+      if (onlineListener) window.removeEventListener('online', onlineListener)
       unsubStatus()
+      unsubResume()
       unsubData?.()
       term.dispose()
       termRef.current = null

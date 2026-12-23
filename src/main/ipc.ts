@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, dialog, ipcMain, powerMonitor, shell } from 'electron'
 import { homedir } from 'os'
 import { readFileSync } from 'fs'
 import { v4 as uuid } from 'uuid'
@@ -39,6 +39,21 @@ export function registerIpc(
   ssh.on('forward:state', (ev) => send('forward:state', ev))
   ssh.on('client:error', () => {
     /* connection-level errors are surfaced per session/forward; listener exists so they are never fatal */
+  })
+
+  // Laptop sleep: timers freeze and TCP sockets silently die, but nothing
+  // tells ssh2 — on wake the user would stare at a frozen terminal until the
+  // keepalive window ran out. Kill stale sockets at resume so reconnection
+  // starts immediately, and tell the renderer so it can reset retry budgets.
+  let suspendedAt = 0
+  powerMonitor.on('suspend', () => {
+    suspendedAt = Date.now()
+  })
+  powerMonitor.on('resume', () => {
+    const sleptMs = suspendedAt ? Date.now() - suspendedAt : 0
+    suspendedAt = 0
+    ssh.handleResume(sleptMs)
+    send('power:resume', sleptMs)
   })
 
   // ---- hosts ----

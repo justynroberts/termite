@@ -19,6 +19,20 @@
   and never uploaded — and anything visible on screen while recording, secrets
   included, ends up in the video.
 
+### Survives laptop sleep
+- Closing the lid no longer strands your sessions. Previously nothing told the
+  app the machine had slept: on wake the terminal sat frozen for ~45 seconds
+  until the SSH keepalive gave up, and the reconnect attempts that had queued
+  up during sleep all fired while Wi-Fi was still reassociating — burning the
+  whole retry budget against a down network and giving up for good. Now the
+  app listens for OS suspend/resume: on wake it drops the dead sockets
+  immediately (shells, SFTP and port forwards alike) so reconnection starts
+  within seconds, resets every retry budget, and while the OS reports the
+  network as down it waits for it to come back instead of counting failures.
+  A session that already gave up while the lid was shut retries on its own at
+  wake; a session you ended deliberately stays ended. Short lid-bounces under
+  30 seconds leave live connections untouched.
+
 ### Theme review fixes
 - Opening Settings or the Audit log no longer resets your terminals. The tab
   workspace previously unmounted behind those views, which silently started a

@@ -119,6 +119,10 @@ export interface TermiteAPI {
     readText(): string
     writeText(text: string): void
   }
+  power: {
+    /** Fires after the machine wakes from sleep; sleptMs is how long it was out. */
+    onResume(cb: (sleptMs: number) => void): () => void
+  }
   updates: {
     /** Asks GitHub now. A newer build announces itself through a native dialog. */
     check(): Promise<UpdateCheck>
@@ -254,6 +258,9 @@ const api: TermiteAPI = {
   clipboard: {
     readText: () => ipcRenderer.sendSync('clipboard:read'),
     writeText: (text) => ipcRenderer.send('clipboard:write', text)
+  },
+  power: {
+    onResume: (cb) => sub('power:resume', cb as (...args: unknown[]) => void)
   },
   updates: {
     check: () => ipcRenderer.invoke('updates:check')

@@ -644,6 +644,44 @@ export class SSHManager extends EventEmitter {
     active.client.on('close', onClose)
   }
 
+  /**
+   * Called when the machine wakes from sleep. A suspend long enough to drop
+   * the Wi-Fi association (and the NAT mapping with it) leaves every TCP
+   * socket half-open: ssh2 would only notice once its keepalive window ran
+   * out, ~45s of frozen terminal after the lid opens. Destroying the sockets
+   * now makes the close/error events fire immediately, so the renderer's
+   * auto-reconnect starts at wake instead. A short lid-bounce is left alone:
+   * TCP retransmission usually survives it, and keepalive covers the rest.
+   */
+  handleResume(sleptMs: number): void {
+    // tunnels get their retry budget back either way — the pre-sleep attempts
+    // were burned against a network that did not exist
+    for (const active of this.forwards.values()) active.retries = 0
+    if (sleptMs < 30000) return
+    for (const active of this.forwards.values()) {
+      if (active.stopped || active.retryTimer) continue
+      try {
+        active.client.destroy() // fires 'close' → the existing heal path takes over
+      } catch {
+        /* already dead */
+      }
+    }
+    for (const s of this.shells.values()) {
+      try {
+        s.client.destroy()
+      } catch {
+        /* already dead */
+      }
+    }
+    for (const s of this.sftps.values()) {
+      try {
+        s.client.destroy()
+      } catch {
+        /* already dead */
+      }
+    }
+  }
+
   stopForward(id: string): void {
     const active = this.forwards.get(id)
     if (!active) return
