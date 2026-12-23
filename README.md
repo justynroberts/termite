@@ -8,7 +8,7 @@ SSH sessions in tabs and split panes, SFTP, port forwarding, and a host vault
 with agent, key and bastion support. Run a step across forty machines and watch
 the exit codes come back. Wire up an LLM with your own API key, or leave it off.
 
-Electron and xterm.js, on macOS and Windows. MIT licensed. No account, no
+Electron and xterm.js, on macOS, Windows and Linux. MIT licensed. No account, no
 telemetry, no server in the middle.
 
 [Website](https://justynroberts.github.io/termite/) ·
@@ -25,6 +25,8 @@ manager yet.
 | macOS | `Termite-<ver>-mac.dmg` | Universal — Apple Silicon and Intel. Signed with a Developer ID and notarised, so it opens without a Gatekeeper prompt. |
 | Windows | `Termite-Setup-<ver>.exe` | x64, per-user install. Unsigned, so SmartScreen asks once: *More info → Run anyway*. |
 | Windows | `Termite-Portable-<ver>.exe` | No install. Copy it anywhere and run. |
+| Linux | `Termite-<ver>-linux-x86_64.AppImage` / `-linux-arm64.AppImage` | `chmod +x`, then run. Updates itself. |
+| Linux | `Termite-<ver>-linux-amd64.deb` / `-linux-arm64.deb` | `sudo apt install ./<file>`. Updates itself through `pkexec dpkg -i`. |
 
 ## Features
 
@@ -136,6 +138,8 @@ first. Off switch and a manual check are in **Settings → Updates**.
 | macOS `.dmg` | Downloads in the background, then offers to restart and install |
 | Windows `Termite-Setup-*.exe` | Downloads in the background, then offers to restart and install |
 | Windows `Termite-Portable-*.exe` | Reports the new version and opens the download — there is no installer to update through |
+| Linux `.AppImage` | Downloads in the background, then offers to restart and install |
+| Linux `.deb` | Downloads in the background, then installs with `pkexec dpkg -i` (asks for your password) |
 
 The portable build is detected before the download rather than after it, so it
 never pulls 190 MB it cannot use.
@@ -166,7 +170,14 @@ One command per platform — output lands in `dist/`:
 ```bash
 npm run package:win   # → Termite-Setup-<ver>.exe (installer) + Termite-Portable-<ver>.exe
 npm run package:mac   # → Termite-<ver>-mac.dmg + .zip (universal: Apple Silicon + Intel)
+npm run package:linux # → AppImage + .deb, x64 and arm64 (builds from macOS too)
 ```
+
+ssh2's two optional native addons (`cpu-features`, `sshcrypto.node`) are
+excluded from every package. `npm install` compiles them against the host's
+Node rather than Electron, so they could never load in the app; ssh2 falls back
+to its pure-JS path either way, and leaving them in breaks the universal macOS
+merge.
 
 The portable `.exe` needs no installation at all — copy it anywhere and run.
 

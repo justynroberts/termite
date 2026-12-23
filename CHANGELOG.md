@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.1 - 2026-12-23
+
+### Added
+- **Linux builds**: AppImage and .deb for x64 and arm64, both updating themselves like
+  the other installers (the .deb through `pkexec dpkg -i`).
+- The project site links straight to each file, and leads with the one for your OS.
+
+### Fixed
+- 0.12.0 shipped without a macOS build, so macOS installs never saw it. 0.12.1 restores
+  the signed, notarised universal dmg and its `latest-mac.yml`.
+- The macOS universal build failed on ssh2's optional native addons, which `npm install`
+  compiles for the host's Node and which could never load in Electron anyway. They are
+  now left out of every package; ssh2 uses its pure-JS path, as it already did.
+- The .deb now declares ALSA (`libasound2t64 | libasound2`), without which the app would
+  not start on a stock Ubuntu 24.04.
+- The empty-state logo was an emoji, drawn as a box on systems without an emoji font.
+
 ## 0.12.0 - 2026-12-22
 
 ### Shared terminals (tmux)

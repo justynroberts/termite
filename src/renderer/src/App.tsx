@@ -297,7 +297,7 @@ export default function App(): JSX.Element {
             <div className="content">
               {tabs.length === 0 && (
                 <div className="empty-state" style={{ position: 'absolute', inset: 0 }}>
-                  <div style={{ fontSize: 44 }}>🐜</div>
+                  <TermiteLogo size={52} />
                   <h2>Termite</h2>
                   <div>Double-click a host to open a terminal</div>
                   <div className="shortcuts">
