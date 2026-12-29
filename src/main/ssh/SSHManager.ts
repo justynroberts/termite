@@ -3,7 +3,10 @@ import { createHash } from 'crypto'
 import { createServer, Socket, type Server } from 'net'
 import { EventEmitter } from 'events'
 import { v4 as uuid } from 'uuid'
+import type { IPty } from '@lydell/node-pty'
 import type { Host, PortForward } from '../../shared/types'
+import { LOCAL_HOST_ID } from '../../shared/types'
+import { resolveLocalShell } from './localShell'
 import type { Store } from '../store'
 import type { ActivityStore } from '../activityStore'
 
@@ -19,6 +22,20 @@ export interface ShellSession {
   /** Output received before the renderer subscribes to this new session. */
   pendingOutput: string[]
   subscribed: boolean
+}
+
+/** A shell on this machine, in a PTY. Shares the session id space with SSH. */
+interface LocalSession {
+  sessionId: string
+  pty: IPty
+  recentOutput: string[]
+  recentBytes: number
+  pendingOutput: string[]
+  subscribed: boolean
+  /** set by closeShell, so a tab closed by the user is not reported as a crash */
+  closing: boolean
+  /** resolves shutdownLocals' wait once the pty has reported its exit */
+  exited?: () => void
 }
 
 export interface SftpSession {
@@ -53,6 +70,7 @@ export interface HostKeyPrompt {
  */
 export class SSHManager extends EventEmitter {
   private shells = new Map<string, ShellSession>()
+  private locals = new Map<string, LocalSession>()
   private closedOutput = new Map<string, string>()
   private sftps = new Map<string, SftpSession>()
   private forwards = new Map<string, ActiveForward>()
@@ -268,6 +286,10 @@ export class SSHManager extends EventEmitter {
    * never passed through from the renderer verbatim.
    */
   async openShell(hostId: string, cols: number, rows: number, command?: string): Promise<string> {
+    if (hostId === LOCAL_HOST_ID) {
+      if (command) throw new Error('Local terminals cannot run a shared session')
+      return this.openLocal(cols, rows)
+    }
     const host = this.store.getHostRaw(hostId)
     if (!host) throw new Error('Host not found')
     const sessionId = uuid()
@@ -350,7 +372,96 @@ export class SSHManager extends EventEmitter {
     }
   }
 
+  /**
+   * A shell on this machine. node-pty is loaded here rather than at the top of
+   * the file: it is the app's one native module, and if it cannot load (a
+   * platform package missing from a build) SSH must keep working and the local
+   * tab must say why, instead of the main process failing to start.
+   */
+  private async openLocal(cols: number, rows: number): Promise<string> {
+    const host = this.store.getHostRaw(LOCAL_HOST_ID)!
+    const sessionId = uuid()
+    const status = (extra: Record<string, unknown>): void => {
+      this.emit('session:status', { sessionId, hostId: LOCAL_HOST_ID, hostLabel: host.label, ...extra })
+    }
+    status({ status: 'connecting' })
+    try {
+      // require, not import(): the main bundle is CommonJS, and require is the
+      // path Electron's asar support handles for native modules
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { spawn } = require('@lydell/node-pty') as typeof import('@lydell/node-pty')
+      const spec = resolveLocalShell(this.store.getSettings().localShell)
+      const pty = spawn(spec.file, spec.args, {
+        name: 'xterm-256color',
+        cols: Math.max(2, cols),
+        rows: Math.max(2, rows),
+        cwd: spec.cwd,
+        env: spec.env
+      })
+      const session: LocalSession = {
+        sessionId, pty, recentOutput: [], recentBytes: 0, pendingOutput: [], subscribed: false, closing: false
+      }
+      this.locals.set(sessionId, session)
+      this.activity?.start(sessionId, LOCAL_HOST_ID, host.label)
+
+      // node-pty's native side is built with C++ exceptions: anything thrown in
+      // these callbacks (e.g. sending to a window destroyed during quit) turns
+      // into an uncaught C++ throw and aborts the whole app. So they never throw.
+      pty.onData((text) => {
+        try {
+          this.onLocalData(session, text)
+        } catch (err) {
+          console.error('[local] data handler failed', err)
+        }
+      })
+      // A local shell only ends because it exited or was closed: there is no
+      // link to drop. So every end is "clean", which lets a split pane collapse
+      // on `exit` exactly as it does for SSH, and never triggers reconnect.
+      pty.onExit(({ exitCode }) => {
+        this.locals.delete(sessionId)
+        try {
+          this.emit('session:closed', sessionId)
+          this.closedOutput.set(sessionId, session.pendingOutput.join(''))
+          setTimeout(() => this.closedOutput.delete(sessionId), 60000).unref?.()
+          this.activity?.end(sessionId, session.closing || exitCode === 0 ? 'ok' : 'error')
+          status({ status: 'disconnected', clean: true, exitCode })
+        } catch (err) {
+          console.error('[local] exit handler failed', err)
+        }
+        session.exited?.()
+      })
+      status({ status: 'connected' })
+      return sessionId
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      status({ status: 'error', error: message })
+      throw new Error(message)
+    }
+  }
+
+  private onLocalData(session: LocalSession, text: string): void {
+    const { sessionId } = session
+    if (!session.subscribed) session.pendingOutput.push(text)
+    this.activity?.append(sessionId, text)
+    this.emit('session:output', sessionId, text)
+    session.recentOutput.push(text)
+    session.recentBytes += text.length
+    while (session.recentBytes > 65536) {
+      session.recentBytes -= session.recentOutput.shift()?.length ?? 0
+    }
+    if (session.subscribed) this.emit('session:data', sessionId, text)
+  }
+
   write(sessionId: string, data: string): void {
+    const local = this.locals.get(sessionId)
+    if (local) {
+      try {
+        local.pty.write(data)
+      } catch {
+        /* exited between lookup and write — onExit handles cleanup */
+      }
+      return
+    }
     const s = this.shells.get(sessionId)
     if (!s) return
     try {
@@ -361,6 +472,16 @@ export class SSHManager extends EventEmitter {
   }
 
   resize(sessionId: string, cols: number, rows: number): void {
+    const local = this.locals.get(sessionId)
+    if (local) {
+      try {
+        local.pty.resize(Math.max(2, cols), Math.max(2, rows))
+        this.emit('session:resize', sessionId, cols, rows)
+      } catch {
+        /* exited */
+      }
+      return
+    }
     try {
       const s = this.shells.get(sessionId)
       if (!s) return
@@ -373,10 +494,21 @@ export class SSHManager extends EventEmitter {
 
   /** Host id behind a live shell session (recordings label their entries from it). */
   getShellHostId(sessionId: string): string | undefined {
+    if (this.locals.has(sessionId)) return LOCAL_HOST_ID
     return this.shells.get(sessionId)?.hostId
   }
 
   closeShell(sessionId: string): void {
+    const local = this.locals.get(sessionId)
+    if (local) {
+      local.closing = true
+      try {
+        local.pty.kill()
+      } catch {
+        /* already gone */
+      }
+      return
+    }
     const s = this.shells.get(sessionId)
     if (s) {
       try {
@@ -390,13 +522,15 @@ export class SSHManager extends EventEmitter {
   }
 
   getRecentOutput(sessionId: string): string {
+    const local = this.locals.get(sessionId)
+    if (local) return local.recentOutput.join('')
     const s = this.shells.get(sessionId)
     if (!s) return ''
     return s.recentOutput.join('')
   }
 
   subscribe(sessionId: string): string {
-    const session = this.shells.get(sessionId)
+    const session = this.shells.get(sessionId) ?? this.locals.get(sessionId)
     if (session) {
       session.subscribed = true
       return session.pendingOutput.splice(0).join('')
@@ -695,15 +829,41 @@ export class SSHManager extends EventEmitter {
 
   /** Live terminal sessions — what an update restart would disconnect. */
   activeShellCount(): number {
-    return this.shells.size
+    return this.shells.size + this.locals.size
   }
 
   listActiveForwards(): string[] {
     return [...this.forwards.keys()]
   }
 
+  /**
+   * Kill every local shell and wait (bounded) for each to report its exit.
+   * Quitting with a pty still alive lets node-pty's exit callback fire while
+   * Node tears the environment down, which aborts the app (SIGABRT).
+   */
+  async shutdownLocals(timeoutMs = 1500): Promise<void> {
+    const waits = [...this.locals.values()].map(
+      (session) =>
+        new Promise<void>((resolve) => {
+          session.exited = resolve
+          session.closing = true
+          try {
+            session.pty.kill()
+          } catch {
+            resolve()
+          }
+        })
+    )
+    if (waits.length === 0) return
+    await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, timeoutMs))])
+  }
+
+  get hasLocalShells(): boolean {
+    return this.locals.size > 0
+  }
+
   shutdown(): void {
-    for (const id of [...this.shells.keys()]) this.closeShell(id)
+    for (const id of [...this.shells.keys(), ...this.locals.keys()]) this.closeShell(id)
     for (const id of [...this.sftps.keys()]) this.closeSftp(id)
     for (const id of [...this.forwards.keys()]) this.stopForward(id)
   }

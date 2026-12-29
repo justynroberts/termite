@@ -229,7 +229,16 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => {
+let localsDrained = false
+app.on('before-quit', (event) => {
+  // Local shells must report their exit before Node tears down, or node-pty's
+  // exit callback fires mid-teardown and the app aborts. Hold the quit once.
+  if (!localsDrained && ssh?.hasLocalShells) {
+    event.preventDefault()
+    localsDrained = true
+    void ssh.shutdownLocals().finally(() => app.quit())
+    return
+  }
   recordings?.shutdown()
   ssh?.shutdown()
   // transcripts are buffered now, so the tail would be lost on a hard exit

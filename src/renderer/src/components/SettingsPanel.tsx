@@ -203,6 +203,21 @@ export default function SettingsPanel(): JSX.Element {
             <input type="checkbox" checked={form.copyOnSelect} onChange={(e) => set('copyOnSelect', e.target.checked)} />
             <span className="hint">Selecting text copies it immediately (PuTTY style)</span>
           </div>
+          <label>Local shell</label>
+          <div>
+            <input
+              type="text"
+              value={form.localShell ?? ''}
+              placeholder={
+                window.termite.platform === 'win32' ? 'pwsh, else Windows PowerShell' : '$SHELL, as a login shell'
+              }
+              spellCheck={false}
+              onChange={(e) => set('localShell', e.target.value)}
+            />
+            <div className="hint" style={{ marginTop: 4 }}>
+              For new local tabs (Ctrl+Shift+T). A name on PATH or a full path, with optional arguments.
+            </div>
+          </div>
         </div>
       </div>
 

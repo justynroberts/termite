@@ -393,6 +393,7 @@
 }
 .term-pane:hover .pane-close { opacity: 1; }
 .pane-close:hover { color: var(--danger); border-color: var(--danger); }
+.tab-strip .tab-new { flex-shrink: 0; margin-left: 2px; }
 .tab-strip-actions {
   margin-left: auto;
   display: flex;

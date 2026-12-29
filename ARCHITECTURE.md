@@ -31,7 +31,11 @@ see a change working, run `npm run dev`. To check a Linux package, install the
     namespaced `hosts:`, `ssh:`, `sftp:`, `runbooks:`, `ai:` and so on.
   - `ssh/SSHManager.ts` holds the ssh2 clients, shells, SFTP sessions and port
     forwards. It is an EventEmitter, and `ipc.ts` relays its events to the
-    renderer.
+    renderer. Local shells (node-pty) live in the same class, in `locals`,
+    sharing the session id space: the renderer opens one with host id
+    `LOCAL_HOST_ID` and every other call (`write`, `resize`, `subscribe`,
+    `closeShell`) branches on the id. `ssh/localShell.ts` resolves the shell
+    and its environment.
 - **`src/preload/index.ts`**. The typed `TermiteAPI` bridge (`window.api`),
   with `contextIsolation` on. Adding a feature means changing three files
   together: the handler in `ipc.ts`, the method in preload, and the types in
@@ -109,6 +113,19 @@ Things not to "fix":
   `npm install` compiles them for the host's Node, not Electron, so they can
   never load in the app (ssh2 falls back to pure JS), and keeping them breaks
   the universal macOS merge. `npmRebuild` is `false` for the same reason.
+- **node-pty callbacks must never throw, and quit waits for the ptys.** Its
+  native side uses C++ exceptions, so a JS error in `onData`/`onExit` aborts
+  the process, and a pty still alive at quit fires `onExit` during Node's
+  teardown with the same result (SIGABRT). `before-quit` holds the quit once
+  and awaits `shutdownLocals()`.
+- **node-pty prebuilds are per platform package.** `asarUnpack` takes
+  `@lydell/node-pty-*`, each platform's `files` drops the other platforms'
+  packages, and `mac.x64ArchFiles` covers the darwin packages so the universal
+  merge accepts two single-arch `pty.node` files. The package scripts run
+  `fetch-pty-prebuilds.mjs` first.
+- **Test builds need ad-hoc signing.** An unsigned mac build with flipped fuses
+  is SIGKILLed on Apple silicon: run `codesign --force --deep -s -` on
+  `dist/mac-arm64/Termite.app`, and launch it with its own `--user-data-dir`.
 - **The .deb has an explicit `depends` list.** electron-builder's default
   omits ALSA, and the app then fails to start on a stock Ubuntu 24.04.
 

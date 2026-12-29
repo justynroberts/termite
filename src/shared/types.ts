@@ -24,6 +24,28 @@ export interface Host {
   createdAt: number
 }
 
+/**
+ * Host id of the machine Termite itself runs on. A tab with this host id runs a
+ * local PTY instead of an SSH session; everything downstream of the session id
+ * (data, resize, history, recording, AI context) is shared with SSH.
+ */
+export const LOCAL_HOST_ID = 'local'
+
+/** The local machine, shaped as a Host so tab and label code needs no special case. */
+export function localHost(platform: string): Host {
+  return {
+    id: LOCAL_HOST_ID,
+    label: 'Local',
+    hostname: 'localhost',
+    port: 0,
+    username: '',
+    authMethod: 'agent',
+    tags: [],
+    os: platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : 'linux',
+    createdAt: 0
+  }
+}
+
 export interface SSHKey {
   id: string
   name: string
@@ -77,6 +99,11 @@ export interface AppSettings {
   autoUpdate: boolean
   /** Left panel collapsed, giving the width back to the terminal */
   sidebarHidden: boolean
+  /**
+   * Program for local terminal tabs. Blank means the platform default: $SHELL as
+   * a login shell on macOS and Linux, PowerShell 7 or Windows PowerShell on Windows.
+   */
+  localShell?: string
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {

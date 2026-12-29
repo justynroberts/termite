@@ -16,7 +16,7 @@ import AuditPanel from './components/AuditPanel'
 import HistoryPalette from './components/HistoryPalette'
 import {
   IconForward, IconHistory, IconKey, IconRunbook, IconServer, IconSettings, IconSnippet,
-  IconBroadcast, IconDuplicate, IconSplitDown, IconSplitRight, IconX
+  IconBroadcast, IconDuplicate, IconPlus, IconSplitDown, IconSplitRight, IconTerminal, IconX
 } from './icons'
 import { formatBytes } from './state'
 
@@ -34,7 +34,7 @@ export default function App(): JSX.Element {
     view, setView, tabs, activeTabId, setActiveTabId, closeTab, aiOpen, setAiOpen,
     transfers, toasts, toast, settings, saveSettings, activeTab,
     splitPane, closePane, duplicateTerminal, broadcastTabs, toggleBroadcast, activePaneId,
-    hostKeyPrompt, answerHostKey
+    hostKeyPrompt, answerHostKey, openLocalTerminal
   } = useApp()
 
   const [materialSupported, setMaterialSupported] = useState(false)
@@ -110,6 +110,12 @@ export default function App(): JSX.Element {
       if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') {
         e.preventDefault()
         toggleSidebar()
+      }
+      // Shift, so Ctrl+T stays readline's transpose-characters in the shell
+      if (mod && e.shiftKey && e.key.toLowerCase() === 't') {
+        e.preventDefault()
+        openLocalTerminal()
+        return
       }
       if (mod && e.shiftKey && activeTab?.kind === 'terminal') {
         const k = e.key.toLowerCase()
@@ -247,6 +253,13 @@ export default function App(): JSX.Element {
                     </span>
                   </button>
                 ))}
+                <button
+                  className="icon-btn tab-new"
+                  title="New local terminal (Ctrl+Shift+T)"
+                  onClick={openLocalTerminal}
+                >
+                  <IconPlus size={15} />
+                </button>
                 {activeTab?.kind === 'terminal' && (
                   <div className="tab-strip-actions">
                     <button
@@ -300,8 +313,12 @@ export default function App(): JSX.Element {
                 <div className="empty-state" style={{ position: 'absolute', inset: 0 }}>
                   <TermiteLogo size={52} />
                   <h2>Termite</h2>
-                  <div>Double-click a host to open a terminal</div>
+                  <div>Double-click a host to open a terminal, or work on this machine.</div>
+                  <button className="btn" onClick={openLocalTerminal}>
+                    <IconTerminal size={14} /> Open a local terminal
+                  </button>
                   <div className="shortcuts">
+                    <div><span>Local terminal</span><kbd>Ctrl Shift T</kbd></div>
                     <div><span>AI Copilot</span><kbd>Ctrl K</kbd></div>
                     <div><span>Hide side panel</span><kbd>Ctrl B</kbd></div>
                     <div><span>Zen mode</span><kbd>Ctrl Shift Z</kbd></div>

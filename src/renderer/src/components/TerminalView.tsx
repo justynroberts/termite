@@ -9,7 +9,7 @@ import { getTerminalTheme } from '../themes'
 import { IconCopy, IconExternalLink, IconFolder, IconPaste, IconRecord, IconSearch, IconSparkle, IconStop, IconUsers, IconX } from '../icons'
 import ShareSessionModal from './ShareSessionModal'
 import { isRenderBusy, renderRecordingToVideo } from '../recording/renderCast'
-import type { RecordingEntry } from '../../../shared/types'
+import { LOCAL_HOST_ID, type RecordingEntry } from '../../../shared/types'
 
 /**
  * Lines that very likely mark a failed command. Deliberately tight: the chip
@@ -122,6 +122,8 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
   overlayRef.current = overlay
   const reconnectNowRef = useRef<() => void>(() => undefined)
   const { settings, hosts, updatePane, setActivePane, closePane, broadcastTerminalInput, toast, askAI } = useApp()
+  // A local shell has no link to lose: no reconnect wording, no tmux sharing.
+  const isLocal = tab.hostId === LOCAL_HOST_ID
   const settingsRef = useRef(settings)
   settingsRef.current = settings
 
@@ -388,6 +390,10 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       if (ev.code === 'KeyR' && ev.shiftKey) {
         return false
       }
+      // Ctrl+Shift+T opens a local terminal; without this xterm sends ^T first
+      if (ev.code === 'KeyT' && ev.shiftKey) {
+        return false
+      }
       return true
     })
 
@@ -401,7 +407,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
       }
     })
 
-    term.writeln(`\x1b[38;5;36m● Termite\x1b[0m connecting to \x1b[1m${tab.title}\x1b[0m ...`)
+    if (!isLocal) term.writeln(`\x1b[38;5;36m● Termite\x1b[0m connecting to \x1b[1m${tab.title}\x1b[0m ...`)
 
     // ---- connection lifecycle with auto-reconnect ----
     // A dropped link (laptop sleep, flaky wifi, server reboot) retries with
@@ -506,7 +512,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
             if (initialOutput) term.write(initialOutput)
           })
           window.termite.ssh.resize(sessionId, term.cols, term.rows)
-          if (isReconnect) term.writeln(`\x1b[32m⟳ Reconnected to ${tab.title}.\x1b[0m`)
+          if (isReconnect && !isLocal) term.writeln(`\x1b[32m⟳ Reconnected to ${tab.title}.\x1b[0m`)
           everConnected = true
           const startup = startupInput(hosts.find((host) => host.id === tab.hostId))
           if (startup) {
@@ -521,7 +527,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
         .catch((err) => {
           if (disposed) return
           const msg = err?.message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') ?? String(err)
-          term.writeln(`\r\n\x1b[31m✗ Connection failed:\x1b[0m ${msg}`)
+          term.writeln(`\r\n\x1b[31m✗ ${isLocal ? 'The local shell did not start' : 'Connection failed'}:\x1b[0m ${msg}`)
           updatePane(tab.id, pane.paneId, { status: 'error' })
           if (everConnected) {
             scheduleReconnect(msg)
@@ -529,7 +535,7 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
             // never auto-retry a first connect: a bad password retried six
             // times is how accounts get locked out
             setOverlay({ kind: 'failed', detail: msg })
-            toast(`Connection to ${tab.title} failed: ${msg}`, 'error')
+            toast(isLocal ? `The local shell did not start: ${msg}` : `Connection to ${tab.title} failed: ${msg}`, 'error')
           }
         })
     }
@@ -590,7 +596,11 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
         sessionIdRef.current = undefined
         if (info.clean) {
           endedCleanly = true
-          term.writeln('\r\n\x1b[2mSession ended. Press Enter or click Reconnect to start a new one.\x1b[0m')
+          term.writeln(
+            isLocal
+              ? '\r\n\x1b[2mShell exited. Press Enter or click Restart shell to start a new one.\x1b[0m'
+              : '\r\n\x1b[2mSession ended. Press Enter or click Reconnect to start a new one.\x1b[0m'
+          )
           setOverlay({ kind: 'ended' })
         } else {
           scheduleReconnect()
@@ -873,14 +883,16 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           ) : (
             <>
               <span className="term-overlay-text">
-                {overlay.kind === 'ended' ? 'Session ended' : `Connection failed${overlay.detail ? `: ${overlay.detail}` : ''}`}
+                {overlay.kind === 'ended'
+                  ? isLocal ? 'Shell exited' : 'Session ended'
+                  : `${isLocal ? 'The local shell did not start' : 'Connection failed'}${overlay.detail ? `: ${overlay.detail}` : ''}`}
               </span>
               <button
                 className="btn primary"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => reconnectNowRef.current()}
               >
-                Reconnect
+                {isLocal ? 'Restart shell' : 'Reconnect'}
               </button>
             </>
           )}
@@ -902,18 +914,20 @@ export default function TerminalPane({ tab, pane, visible, active, showActiveRin
           <button className="terminal-action" title="Find in terminal (Ctrl+F)" onClick={() => searchRef.current()}>
             <IconSearch size={13} /> Find
           </button>
-          <button
-            className="terminal-action"
-            title={
-              pane.sessionId
-                ? 'Share this host via a tmux session others can attach to'
-                : 'Connect first to share'
-            }
-            disabled={!pane.sessionId}
-            onClick={() => setShareOpen(true)}
-          >
-            <IconUsers size={13} /> Share
-          </button>
+          {!isLocal && (
+            <button
+              className="terminal-action"
+              title={
+                pane.sessionId
+                  ? 'Share this host via a tmux session others can attach to'
+                  : 'Connect first to share'
+              }
+              disabled={!pane.sessionId}
+              onClick={() => setShareOpen(true)}
+            >
+              <IconUsers size={13} /> Share
+            </button>
+          )}
           <button
             className={`terminal-action ${recordingId ? 'rec-live' : ''}`}
             title={

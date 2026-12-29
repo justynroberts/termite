@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.14.0 - 2026-12-29
+
+### Local terminals
+- Termite now opens shells on this machine as well as over SSH. `Ctrl/Cmd+Shift+T`,
+  the **+** at the end of the tab strip, the terminal button in the Hosts header or
+  the empty-state button opens one. Local tabs split, duplicate, search, record and
+  feed the AI copilot like any SSH tab, and they come back with the workspace on
+  relaunch.
+- The default shell is your login shell (`$SHELL -l`) on macOS and Linux, and
+  PowerShell 7 (falling back to Windows PowerShell) on Windows. Settings →
+  Terminal → **Local shell** takes a name on PATH or a full path, with arguments.
+  A shell that is not found says so in the tab instead of failing silently.
+- `exit` in a split pane collapses it; in the last pane it leaves a
+  **Restart shell** button. Local tabs never auto-reconnect and have no tmux
+  Share button.
+- Shells see `TERM=xterm-256color`, `COLORTERM=truecolor` and
+  `TERM_PROGRAM=Termite`; Electron's own variables are kept out of their
+  environment.
+
+### Fixes
+- `Ctrl+Shift+T` inside a focused terminal no longer also sends `^T`
+  (transpose) to the shell.
+- 0.13.0 shipped for Windows only. 0.14.0 is out for macOS (signed and
+  notarised, universal) and Linux (AppImage and .deb, x64 and arm64) again.
+
 ## 0.13.0 - 2026-12-23
 
 ### Session recording — press Record, get a video

@@ -7,7 +7,7 @@ import { IconEdit, IconFolder, IconPlus, IconTerminal, IconTrash } from '../icon
 const COLORS = ['#34d399', '#60a5fa', '#f472b6', '#fbbf24', '#a78bfa', '#fb923c', '#22d3ee', '#f87171']
 
 export default function HostsPanel(): JSX.Element {
-  const { hosts, keys, refreshHosts, openTerminal, openSftp, toast } = useApp()
+  const { hosts, keys, refreshHosts, openTerminal, openLocalTerminal, openSftp, toast } = useApp()
   const [search, setSearch] = useState('')
   const [editing, setEditing] = useState<Host | null>(null)
 
@@ -63,6 +63,9 @@ export default function HostsPanel(): JSX.Element {
       <div className="sidebar-header">
         <span className="sidebar-title">Hosts</span>
         <div style={{ display: 'flex', gap: 2 }}>
+          <button className="icon-btn" title="New local terminal (Ctrl+Shift+T)" onClick={openLocalTerminal}>
+            <IconTerminal size={15} />
+          </button>
           <button className="icon-btn" title="Import from ~/.ssh/config" onClick={importConfig}>
             <IconFolder size={15} />
           </button>

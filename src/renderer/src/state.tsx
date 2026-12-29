@@ -6,7 +6,7 @@ import type {
   AIRequest, AppSettings, Host, PortForward, Runbook, RunbookEvent, SSHKey, SessionInfo, Snippet,
   TransferProgress
 } from '../../shared/types'
-import { DEFAULT_SETTINGS } from '../../shared/types'
+import { DEFAULT_SETTINGS, LOCAL_HOST_ID, localHost } from '../../shared/types'
 
 export type View = 'hosts' | 'keys' | 'snippets' | 'forwards' | 'runbooks' | 'audit' | 'settings'
 
@@ -136,6 +136,10 @@ interface AppState {
   refreshForwards(): Promise<void>
   saveSettings(s: AppSettings): Promise<void>
   openTerminal(host: Host, tmuxSession?: string): void
+  /** A shell on this machine, in a new tab. */
+  openLocalTerminal(): void
+  /** A saved host, or the local machine for LOCAL_HOST_ID. */
+  hostById(id: string): Host | undefined
   duplicateTerminal(tabId: string): void
   broadcastTabs: Set<string>
   toggleBroadcast(tabId: string): void
@@ -184,6 +188,9 @@ function newPane(): TermPane {
 export function AppStateProvider({ children }: { children: ReactNode }): JSX.Element {
   const [view, setView] = useState<View>('hosts')
   const [hosts, setHosts] = useState<Host[]>([])
+  // Distinguishes "no hosts saved" from "not loaded yet": a workspace of only
+  // local tabs has to restore on a machine with an empty host list.
+  const [hostsLoaded, setHostsLoaded] = useState(false)
   const [keys, setKeys] = useState<SSHKey[]>([])
   const [snippets, setSnippets] = useState<Snippet[]>([])
   const [forwards, setForwards] = useState<PortForward[]>([])
@@ -219,7 +226,15 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 8000 : 4000)
   }, [])
 
-  const refreshHosts = useCallback(async () => setHosts(await window.termite.hosts.list()), [])
+  const refreshHosts = useCallback(async () => {
+    setHosts(await window.termite.hosts.list())
+    setHostsLoaded(true)
+  }, [])
+  const localMachine = useMemo(() => localHost(window.termite.platform), [])
+  const hostById = useCallback(
+    (id: string): Host | undefined => (id === LOCAL_HOST_ID ? localMachine : hosts.find((h) => h.id === id)),
+    [hosts, localMachine]
+  )
   const refreshKeys = useCallback(async () => setKeys(await window.termite.keys.list()), [])
   const refreshSnippets = useCallback(async () => setSnippets(await window.termite.snippets.list()), [])
   const refreshForwards = useCallback(async () => {
@@ -241,14 +256,14 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
   // Restore terminal topology only (never session IDs or terminal contents).
   // Each restored pane establishes a fresh SSH connection using the saved host.
   useEffect(() => {
-    if (workspaceRestoredRef.current || hosts.length === 0) return
+    if (workspaceRestoredRef.current || !hostsLoaded) return
     workspaceRestoredRef.current = true
     try {
       const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) ?? '[]') as SavedWorkspaceTab[]
       const restored: Tab[] = []
       const active: Record<string, string> = {}
       for (const item of saved.slice(0, 12)) {
-        const host = hosts.find((candidate) => candidate.id === item.hostId)
+        const host = hostById(item.hostId)
         if (!host) continue
         const id = `tab-${++tabSeq}`
         const columns = (item.columns.length ? item.columns : [1]).slice(0, MAX_COLS).map((count) =>
@@ -267,7 +282,7 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     } catch {
       localStorage.removeItem(WORKSPACE_KEY)
     }
-  }, [hosts, toast])
+  }, [hostsLoaded, hostById, toast])
 
   useEffect(() => {
     if (!workspaceRestoredRef.current) return
@@ -497,10 +512,12 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     setActiveTabId(id)
   }, [])
 
+  const openLocalTerminal = useCallback(() => openTerminal(localMachine), [openTerminal, localMachine])
+
   const duplicateTerminal = useCallback((tabId: string) => {
     const source = tabsRef.current.find((t) => t.id === tabId)
     if (!source || source.kind !== 'terminal') return
-    const host = hosts.find((h) => h.id === source.hostId)
+    const host = hostById(source.hostId)
     if (!host) {
       toast('The host for this session no longer exists', 'error')
       return
@@ -522,7 +539,7 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     setActivePaneId((current) => ({ ...current, [id]: pane.paneId }))
     setActiveTabId(id)
     toast(`Duplicated ${source.title}`)
-  }, [hosts, toast])
+  }, [hostById, toast])
 
   const toggleBroadcast = useCallback((tabId: string) => {
     setBroadcastTabs((current) => {
@@ -759,7 +776,7 @@ export function AppStateProvider({ children }: { children: ReactNode }): JSX.Ele
     transfers, toasts, toast,
     refreshHosts, refreshKeys, refreshSnippets, refreshForwards,
     saveSettings,
-    openTerminal, duplicateTerminal, broadcastTabs, toggleBroadcast, broadcastTerminalInput,
+    openTerminal, openLocalTerminal, hostById, duplicateTerminal, broadcastTabs, toggleBroadcast, broadcastTerminalInput,
     openSftp, closeTab, updateTab,
     updatePane, splitPane, closePane, activePaneId, setActivePane,
     activeSessionId,

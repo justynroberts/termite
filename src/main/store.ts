@@ -2,7 +2,7 @@ import { app, safeStorage } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { AppSettings, Host, KnownHost, PortForward, Runbook, SSHKey, Snippet } from '../shared/types'
-import { DEFAULT_SETTINGS } from '../shared/types'
+import { DEFAULT_SETTINGS, LOCAL_HOST_ID, localHost } from '../shared/types'
 
 interface StoreShape {
   hosts: Host[]
@@ -197,6 +197,7 @@ export class Store {
   }
 
   getHostRaw(id: string): Host | undefined {
+    if (id === LOCAL_HOST_ID) return localHost(process.platform)
     const h = this.data.hosts.find((x) => x.id === id)
     if (!h) return undefined
     return { ...h, password: decrypt(h.password) }

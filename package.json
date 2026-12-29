@@ -1,6 +1,6 @@
 {
   "name": "termite",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Termite — a terminal client with fleet management and bring-your-own-key LLM, for macOS, Windows and Linux",
   "main": "out/main/index.js",
   "desktopName": "termite.desktop",
@@ -20,10 +20,10 @@
     "icon": "electron build/gen-icon.mjs",
     "package": "electron-vite build && electron-builder",
     "package:win": "electron-vite build && electron-builder --win",
-    "package:mac": "electron-vite build && electron-builder --mac",
-    "package:linux": "electron-vite build && electron-builder --linux --publish never",
+    "package:mac": "electron-vite build && node scripts/fetch-pty-prebuilds.mjs darwin-x64 darwin-arm64 && electron-builder --mac",
+    "package:linux": "electron-vite build && node scripts/fetch-pty-prebuilds.mjs linux-x64 linux-arm64 && electron-builder --linux --publish never",
     "release": "electron-vite build && electron-builder --publish always",
-    "package:mac:signed": "electron-vite build && TERMITE_REQUIRE_NOTARIZATION=1 CSC_NAME=\"Justyn Roberts (2H574B6N62)\" electron-builder --mac --publish never && node scripts/refresh-update-metadata.js dist && node scripts/update-site-links.mjs"
+    "package:mac:signed": "electron-vite build && node scripts/fetch-pty-prebuilds.mjs darwin-x64 darwin-arm64 && TERMITE_REQUIRE_NOTARIZATION=1 CSC_NAME=\"Justyn Roberts (2H574B6N62)\" electron-builder --mac --publish never && node scripts/refresh-update-metadata.js dist && node scripts/update-site-links.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.57.0",
@@ -33,6 +33,7 @@
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/source-code-pro": "^5.3.0",
+    "@lydell/node-pty": "1.2.0-beta.19",
     "electron-updater": "^6.8.9",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
@@ -93,7 +94,11 @@
           ]
         }
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "files": [
+        "!**/node_modules/@lydell/node-pty-darwin-*/**",
+        "!**/node_modules/@lydell/node-pty-linux-*/**"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -128,19 +133,40 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
-      "notarize": false
+      "notarize": false,
+      "files": [
+        "!**/node_modules/@lydell/node-pty-linux-*/**",
+        "!**/node_modules/@lydell/node-pty-win32-*/**"
+      ],
+      "x64ArchFiles": "**/node_modules/@lydell/node-pty-darwin-*/**"
     },
     "linux": {
       "target": [
-        { "target": "AppImage", "arch": ["x64", "arm64"] },
-        { "target": "deb", "arch": ["x64", "arm64"] }
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ],
       "icon": "build/icon.png",
       "category": "Development",
       "synopsis": "Terminal client with fleet management and bring-your-own-key LLM",
       "maintainer": "Justyn Roberts <justyn@fintonlabs.com>",
       "executableName": "termite",
-      "syncDesktopName": true
+      "syncDesktopName": true,
+      "files": [
+        "!**/node_modules/@lydell/node-pty-darwin-*/**",
+        "!**/node_modules/@lydell/node-pty-win32-*/**"
+      ]
     },
     "appImage": {
       "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
@@ -181,6 +207,9 @@
       "enableNodeCliInspectArguments": false,
       "enableEmbeddedAsarIntegrityValidation": true,
       "onlyLoadAppFromAsar": true
-    }
+    },
+    "asarUnpack": [
+      "**/node_modules/@lydell/node-pty-*/**"
+    ]
   }
 }

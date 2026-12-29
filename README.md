@@ -33,6 +33,9 @@ manager yet.
 **Terminal**
 - Tabbed SSH terminals (xterm.js on the WebGL renderer, 256-color), Ctrl+Tab to switch,
   middle-click to close
+- **Local terminals** — `Ctrl/Cmd+Shift+T` (or the **+** in the tab strip) opens a shell
+  on this machine: your login shell on macOS/Linux, PowerShell on Windows. Override it
+  in Settings → Terminal → Local shell
 - **Auto-reconnect** — a dropped link reconnects with exponential backoff, keeping your
   scrollback (press any key to retry immediately); clean exits and failed first connects get a
   one-click Reconnect instead. SFTP tabs and port-forward tunnels heal themselves the same way
@@ -71,6 +74,7 @@ manager yet.
 | Close pane | `Ctrl/Cmd + Shift + W` |
 | Duplicate session | `Ctrl/Cmd + Shift + D` |
 | Find in terminal | `Ctrl/Cmd + F` |
+| New local terminal | `Ctrl/Cmd + Shift + T` |
 | Close tab | `Ctrl/Cmd + W` |
 | Next / previous tab | `Ctrl + Tab` / `Ctrl + Shift + Tab` |
 
@@ -178,6 +182,12 @@ excluded from every package. `npm install` compiles them against the host's
 Node rather than Electron, so they could never load in the app; ssh2 falls back
 to its pure-JS path either way, and leaving them in breaks the universal macOS
 merge.
+
+Local terminals use `@lydell/node-pty`, which ships N-API prebuilds per
+platform, so nothing is compiled. npm installs only the host's own prebuild;
+`scripts/fetch-pty-prebuilds.mjs` pulls the others the package scripts need
+(both darwin slices for the universal Mac build, both linux arches), verified
+against the lockfile's integrity hashes.
 
 The portable `.exe` needs no installation at all — copy it anywhere and run.
 
